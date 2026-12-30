@@ -38,7 +38,7 @@ class Sharing(Project):
         self.assertIn("a_4: on when colour is red", text)
         self.assertIn("proven", text)
         self.assertNotIn("a_9:", text)
-        self.assertIn("1 more shared", text)
+        self.assertNotIn("a_9", text)
         self.assertNotIn("a_4: on", self.share("bob", "a_2", "on when legs is 0"))
         # The author never gets it back, and another teammate still can.
         self.assertNotIn("a_4: on", self.look("ann", "a_4"))
@@ -119,7 +119,7 @@ class Sharing(Project):
 
     def test_messages_still_count(self):
         self.message("ann", "The a_4 part is on when colour is red.")
-        self.assertIn("message", self.look("bob", "a_4"))
+        self.assertIn("message, ", self.look("bob", "a_4"))
         self.assertIn("colour is red", self.look("cat", "a_4"))
 
     def test_budget_and_limits(self):
@@ -127,8 +127,27 @@ class Sharing(Project):
             self.share("ann", f"a_{i}", "word " * 100)
         text = self.share("bob", "z", "done", next=" ".join(f"a_{i}" for i in range(30)))
         self.assertLessEqual(delivery.tokens(text), hive_share.MAX_REPLY + 100)
+        self.assertLessEqual(delivery.tokens(self.look("cat", " ".join(f"a_{i}" for i in range(30)), limit=99)),
+                             hive_share.MAX_ANSWER + 250)
         with patch.object(hive_share, "MAX_RUN", 0):
             self.assertNotIn("word word", self.share("bob", "y", "done too"))
+
+    def test_answers_every_name_once_and_lists_the_unknown(self):
+        for i in range(1, 9):
+            self.share("ann", f"a_{i}", f"on when legs is {i}")
+        self.share("cat", "a_3", "legs == 3")
+        text = self.look("bob", " ".join(f"a_{i}" for i in range(1, 11)))
+        for i in range(1, 9):
+            self.assertEqual(text.count(f'"a_{i}: '), 1)
+        self.assertIn("later: a_9 a_10", text)
+        self.assertNotIn("a_3: ", self.share("bob", "a_20", "x is 1"))
+
+    def test_short_names_for_a_team(self):
+        for name in ("ann", "bob", "cat"):
+            self.sql("UPDATE _t_threads SET payload_json=json_set(payload_json,'$.title',?) WHERE thread_id=?",
+                     (f"Fix login: {name}", name))
+        self.share("ann", "a_4", "on when colour is red")
+        self.assertIn("- proven, ann, ", self.look("bob", "a_4"))
 
     def test_many_at_once(self):
         with ThreadPoolExecutor(8) as pool:

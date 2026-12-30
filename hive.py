@@ -188,7 +188,7 @@ SHARING = ("Hive connects you with teammates working on the same job right now. 
 SOLO = "Hive shares findings between agents that work together. You have no teammates, so skip it unless you start some."
 
 
-def ask(query="", next="", limit=5, **where):
+def ask(query="", next="", limit=8, **where):
     """Shared findings first. Outside an active team, search old messages as before."""
     from hive_share import history, look
     if re.fullmatch(r"\[[0-9a-f]{8}/[0-9a-f]{10}\]", query.strip()):
@@ -255,7 +255,7 @@ def serve():
         return guarded(share, about, finding, status, next)
 
     @app.tool()
-    def hive_search(query: str, next: str = "", limit: int = 5) -> str:
+    def hive_search(query: str, next: str = "", limit: int = 8) -> str:
         """Ask what teammates know, by exact names or keywords. Put several names in one query.
 
         If nobody knows yet, Hive remembers the question and answers it in a later reply.

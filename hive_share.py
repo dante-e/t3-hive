@@ -17,9 +17,11 @@ from hive_state import CONFIG, PROJECT, RETENTION, digest, local, read_json, sta
 
 STATUSES = ("proven", "hunch", "dead-end")
 MAX_ABOUT, MAX_FINDING = 80, 600
-MAX_NEW = 3
-MAX_FOUND = 8
-MAX_REPLY = 450     # Estimated tokens of teammates' text in one reply
+MAX_NEW = 3         # Unrequested findings in one reply, besides answers to earlier questions
+MAX_LATE = 6        # ... and together with those answers
+MAX_FOUND = 12
+MAX_REPLY = 450     # Estimated tokens of unrequested text in one reply
+MAX_ANSWER = 900    # ... and of the answer to a question
 MAX_RUN = 6000      # ... and of unrequested text in one agent's run. Hooks have their own budget.
 ASKS = 6            # An agent's latest questions and plans decide what is relevant to it.
 BUSY = 300          # A plan counts as current for this many seconds.
@@ -38,7 +40,8 @@ class Shared:
 
     @property
     def text(self):
-        return f"{self.about}: {self.finding}" if self.about else self.finding
+        named = self.finding.casefold().startswith(self.about.casefold())
+        return self.finding if named else f"{self.about}: {self.finding}"
 
 
 @dataclass(frozen=True)
@@ -72,6 +75,12 @@ def titles(db, family):
         if not name or DANGEROUS.search(name) or SENSITIVE.search(name):
             name = "agent " + digest(tid, run)[:6]
         names[digest(tid, run)] = name.replace('"', "'")
+    # Titles such as "Fix login: tests" and "Fix login: docs" only need the part that differs.
+    team = [names[digest(*member)] for member in family[1:]]
+    common = os.path.commonprefix(team) if len(team) > 1 else ""
+    common = common[:max(common.rfind(c) for c in " :-/") + 1] if common else ""
+    if common and all(len(n) > len(common) for n in team):
+        names = {k: n.removeprefix(common) for k, n in names.items()}
     return names
 
 
@@ -139,19 +148,39 @@ def key_of(about):
     return " ".join(re.findall(r"[\w.-]+", about.casefold()))
 
 
+def answers(wanted, row):
+    """Whether a finding is about a thing that was asked for by name, rather than just mentioning it."""
+    subject = features(getattr(row, "about", ""))
+    return bool((subject.tickets & wanted.tickets) or (subject.entities & wanted.entities))
+
+
 def best(query, rows):
     """Order relevant findings: about the subject itself first, then proven before a hunch."""
     wanted = features(clean(query))
     scored = []
     for score, row, _ in rank(query, rows):
         if isinstance(row, Shared):
-            subject = features(row.about)
-            if (subject.tickets & wanted.tickets) or (subject.entities & wanted.entities):
+            if answers(wanted, row):
                 score += 15
             score += {"proven": 3, "dead-end": 1}.get(row.status, 0)
         scored.append((score, row))
     scored.sort(key=lambda hit: hit[0], reverse=True)
-    return [row for _, row in scored]
+    # One finding per subject is enough, unless a teammate found that something fails.
+    chosen, settled = [], set()
+    for _, row in scored:
+        subject = key_of(getattr(row, "about", ""))
+        if subject and subject in settled and row.status != "dead-end":
+            continue
+        chosen.append(row)
+        if subject and row.status == "proven":
+            settled.add(subject)
+    return chosen
+
+
+def missing(query, rows):
+    """The exact names in a question that no teammate has shared anything about."""
+    known = {word for row in rows for word in features(getattr(row, "about", "")).entities}
+    return [w for w in dict.fromkeys(re.findall(r"[\w.-]+", query)) if features(w).entities and w.casefold() not in known]
 
 
 def age(seconds):
@@ -160,11 +189,11 @@ def age(seconds):
 
 def line(place, row, now):
     """One finding. The teammate's own words always stay inside a JSON string."""
+    who = place.names.get(row.source, getattr(row, "name", "teammate"))
     if isinstance(row, Shared):
-        label = f"{place.names.get(row.source, row.name)}, {row.status}, {age(now - row.updated)} ago"
-        text = row.text
+        label, text = f"{row.status}, {who}, {age(now - row.updated)} ago", row.text
     else:
-        label, text = f"{place.names.get(row.source, 'teammate')}, message", clean(row.text)
+        label, text = f"message, {who}", clean(row.text)
     text = text[:400] + ("..." if len(text) > 400 else "")
     quoted = json.dumps(text, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
     # Comparison signs are common in findings and harmless on their own.
@@ -172,13 +201,13 @@ def line(place, row, now):
     return f"- {label}: {quoted}"
 
 
-def pick(db, place, rows, now, *, limit, spare=None):
+def pick(db, place, rows, now, *, limit, room=MAX_REPLY, spare=None):
     """Take what fits, and record it so that this agent never gets it twice."""
     lines, used = [], 0
     for row in rows:
         text = line(place, row, now)
         cost = tokens(text)
-        if used + cost > MAX_REPLY or (spare is not None and used + cost > spare):
+        if used + cost > room or (spare is not None and used + cost > spare):
             continue
         db.execute("INSERT OR IGNORE INTO receipts VALUES(?,?,?,?,?,?,?)",
                    (place.key, place.me, row.message, "", cost, "tool" if spare is not None else "asked", int(now)))
@@ -189,7 +218,7 @@ def pick(db, place, rows, now, *, limit, spare=None):
     return lines
 
 
-def update(db, place, now):
+def update(db, place, now, room=MAX_REPLY):
     """What is new, relevant and unseen for this agent, plus who is on the same thing."""
     everything = shares(db, place.key)
     mine = [s for s in everything if s.source == place.me]
@@ -197,13 +226,15 @@ def update(db, place, now):
     asks = db.execute("SELECT text,plan FROM asks WHERE swarm=? AND source=? ORDER BY created DESC, rowid DESC",
                       (place.key, place.me)).fetchall()
     settled = {key_of(s.about) for s in mine if s.about and s.status == "proven"}
+    settled |= {key_of(s.about) for s in everything if s.about and s.status == "proven" and s.message in seen}
     said = {clean(s.text).casefold() for s in mine}
     said |= {clean(s.text).casefold() for s in everything if s.message in seen}
     proven = {(s.source, key_of(s.about)) for s in everything if s.about and s.status == "proven"}
     fresh = []
     for s in everything:
         subject, text = key_of(s.about), clean(s.text).casefold()
-        if s.source == place.me or s.message in seen or text in said or (subject and subject in settled):
+        if s.source == place.me or s.message in seen or text in said or (
+                subject and subject in settled and s.status != "dead-end"):
             continue
         if subject and s.status != "proven" and (s.source, subject) in proven:
             continue  # Its author has settled this since.
@@ -213,7 +244,11 @@ def update(db, place, now):
     query = " ".join(a[0] for a in asks) or place.task
     spent = db.execute("SELECT coalesce(sum(cost),0) FROM receipts WHERE swarm=? AND target=? AND event='tool'",
                        (place.key, place.me)).fetchone()[0]
-    lines = pick(db, place, best(query, fresh[:MAX_CANDIDATES]), now, limit=MAX_NEW, spare=MAX_RUN - spent)
+    rows = best(query, fresh[:MAX_CANDIDATES])
+    wanted = features(query)
+    late = [s for s in rows if answers(wanted, s)][:MAX_LATE]
+    other = [s for s in rows if s not in late][:MAX_NEW]
+    lines = pick(db, place, late + other, now, limit=max(MAX_NEW, len(late)), room=room, spare=MAX_RUN - spent)
     plan = next((a[0] for a in asks if a[1]), "")
     busy = []
     if plan:
@@ -236,8 +271,8 @@ def reply(head, lines, busy, left):
         parts += [f"New from teammates {WARNING}:", *lines]
     if busy:
         parts += ["Same subject right now:", *busy]
-    if left > 0:
-        parts.append(f"({left} more shared by teammates. hive_search finds them by subject.)")
+    if left > 0 and not lines:
+        parts.append(f"({left} other findings from teammates. hive_search has them by name.)")
     return "\n".join(parts)
 
 
@@ -270,7 +305,7 @@ def share(about, finding, status="hunch", next="", *, current=None, path=DB, roo
     return reply(head, lines, busy, left)
 
 
-def look(query="", next="", limit=5, *, current=None, path=DB, root=None):
+def look(query="", next="", limit=8, *, current=None, path=DB, root=None):
     """Answer from shared findings and teammates' messages. An open question stays on file for later."""
     root = Path(root or PROJECT).resolve()
     place = locate(current, path, root)
@@ -288,12 +323,16 @@ def look(query="", next="", limit=5, *, current=None, path=DB, root=None):
             unique.setdefault((key_of(s.about), clean(s.finding).casefold()), s)
         rows = list(unique.values())
         found = best(query, rows + place.messages) if query else rows
-        lines = pick(db, place, found, now, limit=limit)
+        lines = pick(db, place, found, now, limit=limit, room=MAX_ANSWER)
+        unknown = missing(query, rows)[:12]
         if query and not lines:
             lines = history(query, current or caller(), path)
-        fresh, busy, left = update(db, place, now)
+        room = min(MAX_REPLY, MAX_ANSWER - sum(tokens(row) for row in lines))
+        fresh, busy, left = update(db, place, now, room)
     if lines:
         head = "\n".join([f"From teammates {WARNING}:", *lines])
+        if unknown:
+            head += "\nNobody shared these yet, so Hive will tell you later: " + " ".join(unknown)
     elif place.team < 2:
         head = "No teammates are linked to this task."
     elif query:

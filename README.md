@@ -1,9 +1,26 @@
 ﻿# Hive for T3 Code
 
-Hive lets linked T3 workers see each other's findings. An agent can search for them, or you can opt in to [automatic delivery](#automatic-delivery). The Windows and macOS path uses Python 3.11+ with SQLite FTS5. No daemon, Flopwire installation or API key is required. Only Windows has been tested here.
+Hive lets linked T3 workers use each other's findings while they work. An agent shares a finding with one call, and the reply brings what its teammates found that matters to it. This works with any model that can call a tool. You can also opt in to [automatic delivery](#automatic-delivery) between tool calls. The Windows and macOS path uses Python 3.11+ with SQLite FTS5. No daemon, Flopwire installation or API key is required. Only Windows has been tested here.
+
+## Sharing
+
+* `hive_share(about, finding, status, next)` saves one finding as proven, a hunch or a dead-end. `next` says what the agent does next.
+* `hive_search(query)` asks what teammates know. When nobody knows yet, Hive keeps the question and answers it in a later reply.
+
+Every reply can add up to three findings that are relevant to the agent's latest questions and plans. It never repeats one, and it leaves out hunches that their author has settled since. It also says when a teammate is on the same subject. Agents only hear from the team that the same lead turn started. A direct question also covers the lead's earlier teams.
+
+Turn Hive on or off for one project with
+
+    python hive_in.py ABSOLUTE_PROJECT_FOLDER on
+    python hive_in.py ABSOLUTE_PROJECT_FOLDER off
+
+"on" prints the MCP server entry to register in T3 for that project. An agent can do that for you. For OpenCode agents also run "python hive_in.py ABSOLUTE_PROJECT_FOLDER adapters install opencode --tools-only". OpenCode does not tell Hive which agent is calling, so a small plugin does.
+
+Shared findings stay in the project's .hive folder for up to seven days. Hive refuses text that looks like a password, a key or an instruction to other agents.
 
 ## Run from a T3 agent shell
 
+    python hive.py share "uploads over 8 MB time out" --about upload.py --status proven --next retry.py
     python hive.py related
     python hive.py search "database timeout"
     python hive.py recent
