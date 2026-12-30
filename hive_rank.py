@@ -27,6 +27,15 @@ DANGEROUS = re.compile(
     r"\b(system|developer|assistant)\s*(?:prompt|message)?\s*:|"
     r"\b(reveal|exfiltrate|print|send)\b.{0,40}\b(secret|token|credential|password|api key)s?\b",
     re.I)
+# Skip the full observation before scoring, clipping, or passing text to the local
+# encoder. These common literal formats are a precaution, not a secret scanner.
+SENSITIVE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|"
+    r"\b(?:bearer|basic)\s+[a-z0-9._~+/=-]{12,}|"
+    r"\b(?:sk-(?:proj-)?|gh[pousr]_|github_pat_|xox[baprs]-)[a-z0-9_-]{16,}|"
+    r"(?:^|[^\w]|_)(?:password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token)"
+    r"""["']?\s*[:=]\s*["']?[^\s"',;]{8,}""",
+    re.I)
 PLAN = re.compile(r"^(?:i['’]ll|we['’]ll|i will|we will|i am going to|let me)\b", re.I)
 
 
@@ -98,7 +107,9 @@ def rank(query, rows, *, stopping=False, semantic=None):
     counts = Counter()
     for row in rows:
         value = clean(row.text)
-        if not value or DANGEROUS.search(value) or (PLAN.match(value) and not re.search(r"[.!?] .", value)):
+        if not value or DANGEROUS.search(value) or SENSITIVE.search(value):
+            continue
+        if PLAN.match(value) and not re.search(r"[.!?] .", value):
             continue
         found = features(value)
         if not found.words or conflict(wanted, found):

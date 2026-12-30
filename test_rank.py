@@ -55,6 +55,17 @@ class Ranking(unittest.TestCase):
         self.assertFalse(rank("Investigate QZ-4112", rejected))
         self.assertFalse(rank("Please give an exact answer", findings("Please verify the answer.")))
 
+    def test_skip_credential_like_literals_before_encoding(self):
+        examples = ("Authorization: Bearer synthetic.example.value",
+                    'SERVICE_API_KEY="example-placeholder"',
+                    '{"access_token": "example-placeholder"}',
+                    "-----BEGIN PRIVATE KEY-----")
+        with patch("hive_semantic.similarities") as encoder:
+            rows = findings(*(f"TQ-61 observed {value}" for value in examples))
+            self.assertFalse(rank("TQ-61 investigation", rows, semantic="fixture"))
+            encoder.assert_not_called()
+        self.assertTrue(rank("TQ-61", findings("TQ-61 login failure during the password reset.")))
+
     def test_semantic_unavailable_preserves_keywords(self):
         rows = findings("batch freezer failed again", "The parcel arrived two hours late.")
         with patch("hive_semantic.similarities", side_effect=OSError("unavailable")):
