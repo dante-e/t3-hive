@@ -10,42 +10,14 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 
-from hive_delivery import DB, ROOT, recipient, snapshot
+from hive_delivery import DB, ROOT, deliver, recipient, snapshot
+from hive_state import CONFIG, local, purge, read_json, write_json
 
 EVENTS = ("UserPromptSubmit", "PostToolUse", "Stop")
 MAX_INPUT = 1024 * 1024
-CONFIG = "automatic.json"
-
-
-def local(root, name):
-    """Keep generated files in this checkout, including on junction-aware Windows."""
-    path = root / name
-    if path.resolve() != path.absolute():
-        raise ValueError(f"Refusing redirected path {name}")
-    return path
-
-
-def read_json(path, default=None):
-    if not path.exists():
-        return default
-    return json.loads(path.read_text(encoding="utf-8-sig"))
-
-
-def write_json(path, value):
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    f = tempfile.NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", delete=False)
-    tmp = Path(f.name)
-    try:
-        with f:
-            json.dump(value, f, indent=2)
-            f.write("\n")
-        tmp.replace(path)
-    finally:
-        tmp.unlink(missing_ok=True)
 
 
 def hook_command(root):
@@ -155,7 +127,22 @@ def context(event, payload, *, root=ROOT, path=DB):
             return ""
     if config["probe"]:
         return probe(root, event, current, session, path)
-    return ""
+    query = ""
+    if event == "UserPromptSubmit":
+        query = payload.get("prompt", "")
+    if event == "PostToolUse":
+        name = payload.get("tool_name", "")
+        if not name or name.startswith(("mcp__hive__", "hive_")):
+            return ""
+        inputs = payload.get("tool_input")
+        if isinstance(inputs, dict):
+            # Use only the current operation, never import tool responses into the peer feed.
+            query = " ".join(str(inputs.get(k, "")) for k in ("command", "path", "file_path"))
+            if "hive.py" in query:
+                return ""
+    return deliver(current=current, query=query, event=event, session_id=session,
+                   turn_id=payload.get("turn_id"), stop_active=payload.get("stop_hook_active", True),
+                   root=root, path=path)
 
 
 def startup():
@@ -253,6 +240,7 @@ def main(argv):
     install.add_argument("--probe", action="store_true", help="send random diagnostic markers only")
     install.add_argument("--no-stop", action="store_true", help="omit the continuation hook")
     sub.add_parser("disable")
+    sub.add_parser("clean").add_argument("--all", action="store_true")
     sub.add_parser("doctor").add_argument("--codex", action="store_true")
     sub.add_parser("hook")
     args = parser.parse_args(argv)
@@ -261,6 +249,12 @@ def main(argv):
             hook()
         elif args.action == "doctor":
             doctor(ROOT, args.codex)
+        elif args.action == "clean":
+            count = purge(ROOT, all_rows=args.all)
+            if args.all:
+                for event in (*EVENTS, "startup", "claude", "antigravity", "opencode"):
+                    local(ROOT, f".hive/probe-{event}.json").unlink(missing_ok=True)
+            print(f"Removed {count} delivery receipts.")
         elif args.action == "disable":
             configure(ROOT)
             print("Automatic Hive disabled. Restart existing MCP clients to discard cached instructions.")
