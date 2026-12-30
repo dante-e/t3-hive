@@ -1,5 +1,6 @@
 """Project-local settings, content-free delivery receipts and findings that agents chose to share."""
 from contextlib import closing, contextmanager
+from contextvars import ContextVar
 import hashlib
 import json
 from pathlib import Path
@@ -7,6 +8,8 @@ import sqlite3
 import tempfile
 import time
 
+# Set per call. It lives here because hive.py can be loaded both as a script and as a module.
+SESSION = ContextVar("hive_session", default="")
 SOURCE = Path(__file__).resolve().parent
 PROJECT = SOURCE
 

@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 import shlex
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -80,6 +81,27 @@ export const Hive = async ({ directory }) => ({
 """ % (json.dumps(os.path.abspath(sys.executable)), json.dumps(args), IDENTITY)
 
 
+def warm_up(folder, home=None):
+    """OpenCode installs its plugin package into every plugin folder and keeps the first agents waiting.
+
+    Copy the one that it already installed for its own configuration folder instead.
+    """
+    source = Path(home or Path.home() / ".config/opencode")
+    names = ("package.json", "package-lock.json", "node_modules")
+    if any((folder / name).exists() for name in names) or not all((source / name).exists() for name in names):
+        return
+    try:
+        if set(read_json(source / "package.json")["dependencies"]) != {"@opencode-ai/plugin"}:
+            return
+        shutil.copytree(source / "node_modules", folder / "node_modules")
+        for name in names[:2]:
+            shutil.copy2(source / name, folder / name)
+        if not (folder / ".gitignore").exists():
+            (folder / ".gitignore").write_text("node_modules\npackage.json\npackage-lock.json\n.gitignore\n", encoding="utf-8")
+    except (OSError, ValueError, KeyError, TypeError, shutil.Error):
+        pass  # Only slower: OpenCode installs what is missing.
+
+
 def configure(root, provider, *, enable, probe=False, stop=True, push=True):
     """Only manage our own hook entries. Refuse ambiguous names or changed commands."""
     location = local(root, LOCATIONS[provider])
@@ -94,6 +116,7 @@ def configure(root, provider, *, enable, probe=False, stop=True, push=True):
             source = opencode_plugin(root, push)
             location.parent.mkdir(parents=True, exist_ok=True)
             location.write_text(source, encoding="utf-8")
+            warm_up(location.parent.parent)
             write_json(manifest, {"source": source, "probe": probe, "groups": {"PreInvocation": []}})
         else:
             manifest.unlink(missing_ok=True)

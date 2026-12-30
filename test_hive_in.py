@@ -54,6 +54,34 @@ class OtherProject(Project):
                               cwd=self.root, env=self.env(thread), capture_output=True,
                               encoding="utf-8", timeout=30)
 
+    def test_opencode_agents_share_through_the_real_server(self):
+        try:
+            import asyncio
+            from mcp import ClientSession, StdioServerParameters
+            from mcp.client.stdio import stdio_client
+        except ImportError:
+            self.skipTest("The mcp package is not installed")
+        self.thread("open", driver="opencode", parent="root")
+        env = {k: v for k, v in self.env("").items() if k != "T3CODE_THREAD_ID"}
+        reader = {**env, "T3CODE_THREAD_ID": "reader"}
+
+        async def talk(env, *calls):
+            server = StdioServerParameters(command=sys.executable, args=[str(LAUNCHER), str(self.root), "serve"], env=env)
+            async with stdio_client(server) as streams, ClientSession(*streams) as client:
+                self.assertIn("hive_share", (await client.initialize()).instructions)
+                self.assertNotIn("hive_session", str([t.inputSchema for t in (await client.list_tools()).tools]))
+                return [(await client.call_tool(name, args)).content[0].text for name, args in calls]
+        fact = dict(about="a_4", finding="on when colour is red", status="proven")
+        shared, unknown = asyncio.run(talk(env, ("hive_share", {**fact, "hive_session": "s-open"}),
+                                           ("hive_share", {**fact, "hive_session": "s-reader"})))
+        self.assertIn("Shared as proven", shared)
+        self.assertIn("not linked", unknown)
+        self.assertIn("colour is red", asyncio.run(talk(reader, ("hive_search", dict(query="a_4"))))[0])
+        done = subprocess.run([sys.executable, str(LAUNCHER), str(self.root), "share", "on when legs is 1", "--about",
+                               "a_5", "--status", "proven"], env={**env, "HIVE_SESSION": "s-open"},
+                              capture_output=True, encoding="utf-8", timeout=30)
+        self.assertIn("Shared as proven", done.stdout, done.stderr)
+
     def install(self, project=None):
         for args in (("auto", "install", "--via", "mcp"), ("adapters", "install", "claude", "antigravity")):
             done = self.run_hive(*args, project=project)

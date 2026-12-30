@@ -7,16 +7,14 @@ import shutil
 import sqlite3
 import subprocess
 from contextlib import closing
-from contextvars import ContextVar
 from pathlib import Path
+
+from hive_state import SESSION
 
 HOME = Path(os.getenv("T3CODE_HOME", Path.home() / ".t3"))
 DB = HOME / "userdata" / "statev2.sqlite"
 PREFIX = "orchestration_v2_projection_"
 STOP = set("a an and are as at be by can do for from how i in is it of on or that the this to what with you".split())
-
-
-SESSION = ContextVar("hive_session", default="")
 
 
 def caller(path=None):
@@ -192,7 +190,7 @@ SOLO = "Hive shares findings between agents that work together. You have no team
 
 def ask(query="", next="", limit=5, **where):
     """Shared findings first. Outside an active team, search old messages as before."""
-    from hive_share import look
+    from hive_share import history, look
     if re.fullmatch(r"\[[0-9a-f]{8}/[0-9a-f]{10}\]", query.strip()):
         return json.dumps(retrieve(query, **where), ensure_ascii=False)
     try:
@@ -201,7 +199,11 @@ def ask(query="", next="", limit=5, **where):
         if "off for this project" in str(exc):
             return str(exc)
         where.pop("root", None)
-        return json.dumps(retrieve(query, limit=limit, **where), ensure_ascii=False)
+        if not query.strip():
+            return json.dumps(retrieve(limit=min(3, limit), **where), ensure_ascii=False)
+        found = history(query, where.get("current") or caller(), where.get("path", DB))
+        return "\n".join([f"Not in an active team ({exc}). From old messages:", *found]) if found else \
+            f"Nothing found. Not in an active team ({exc})."
 
 
 def assignment(path=DB, current=None):

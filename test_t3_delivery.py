@@ -36,6 +36,10 @@ class ProjectHooks(unittest.TestCase):
                 ('T','live','claudeAgent','active','{{"nativeThreadRef":{{"nativeId":"N"}}}}');
             """)
             con.execute("INSERT INTO projection_projects VALUES ('P',?,NULL,NULL)", (str(self.root),))
+        # Never copy the user's real OpenCode packages.
+        home = patch.object(adapter.Path, "home", return_value=self.root / "home")
+        home.start()
+        self.addCleanup(home.stop)
         self.master = self.root / ".hive" / adapter.CONFIG
         adapter.write_json(self.master, {"via":"mcp","probe":False,"stop":True})
         env = patch.dict(os.environ)
@@ -80,6 +84,27 @@ class ProjectHooks(unittest.TestCase):
         self.assertEqual({adapter.NAME: {"Stop": []}}, adapter.read_json(path))
 
     @unittest.skipUnless(shutil.which("node"), "OpenCode bridge test needs Node")
+    def test_opencode_reuses_its_installed_plugin_package(self):
+        source = self.root / "home/.config/opencode"
+        (source / "node_modules/@opencode-ai/plugin").mkdir(parents=True)
+        adapter.write_json(source / "package.json", {"dependencies": {"@opencode-ai/plugin": "1.0.0"}})
+        adapter.write_json(source / "package-lock.json", {})
+        adapter.configure(self.root, "opencode", enable=True, push=False)
+        self.assertTrue((self.root / ".opencode/node_modules/@opencode-ai/plugin").is_dir())
+        code = (self.root / adapter.LOCATIONS["opencode"]).read_text(encoding="utf-8")
+        self.assertNotIn("execFile", code)
+        code += """
+const hooks = await Hive({});
+const mine = {args:{about:"x", hive_session:"forged"}}, other = {args:{}}, shell = {env:{}};
+await hooks["tool.execute.before"]({tool:"hive_hive_share", sessionID:"s1"}, mine);
+await hooks["tool.execute.before"]({tool:"bash", sessionID:"s1"}, other);
+await hooks["shell.env"]({sessionID:"s1"}, shell);
+console.log(JSON.stringify([mine.args.hive_session, other.args, shell.env]));
+"""
+        done = subprocess.run(["node", "--input-type=module"], input=code, text=True,
+                              capture_output=True, timeout=10, check=True)
+        self.assertEqual(["s1", {}, {"HIVE_SESSION": "s1"}], json.loads(done.stdout))
+
     def test_opencode_bridge(self):
         # Put a deterministic stdin/stdout fixture at the resolved script path.
         script = self.root / "t3_delivery.py"
