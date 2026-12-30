@@ -11,6 +11,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import t3_delivery as adapter
+import hive_auto
+from test_auto import Project
 
 
 class ProjectHooks(unittest.TestCase):
@@ -181,6 +183,57 @@ console.log(JSON.stringify(output.system));
             self.assertIn("recipient", marker)
             self.assertIn("time", marker)
             deliver.assert_not_called()
+
+
+class MixedProviders(Project):
+    """Exercise the real match and dedupe code with three different T3 drivers."""
+
+    def setUp(self):
+        super().setUp()
+        hive_auto.configure(self.root, "mcp")
+        self.thread("producer", parent="root")
+        self.message("producer", "Incident HX-9042 payment retry trace: settlement reference ZX-77541 was captured twice.")
+        for name, driver in (("a", "claudeAgent"), ("b", "antigravity"), ("c", "opencode")):
+            self.thread(name, driver=driver, parent="root")
+            self.message(name, "Find the duplicate settlement reference for payment retry incident HX-9042.", role="user")
+        for provider in adapter.LOCATIONS:
+            adapter.configure(self.root, provider, enable=True)
+
+    def dispatch(self, name, event=None):
+        provider = {"a":"claude", "b":"antigravity", "c":"opencode"}[name]
+        os.environ["T3CODE_THREAD_ID"] = name
+        data = dict(cwd=str(self.root), session_id="s-"+name, conversationId="s-"+name,
+                    hook_event_name=event or ("UserPromptSubmit" if name=="a" else "PreInvocation"),
+                    hookEventName=event or "PreInvocation")
+        return adapter.handle(provider, data, root=self.root, path=self.path)
+
+    def test_handoff_from_codex(self):
+        for name in "abc":
+            with self.subTest(name=name):
+                reply = self.dispatch(name)
+                self.assertIn("ZX-77541", json.dumps(reply))
+                self.assertEqual({}, self.dispatch(name))
+        self.message("producer", "Incident HX-9042 payment retry: refund id RF-72811 cancelled duplicate.", ts=8)
+        for name in "ab":
+            reply = self.dispatch(name, "Stop")
+            self.assertIn("RF-72811", json.dumps(reply))
+            self.assertNotIn("ZX-77541", json.dumps(reply))
+        self.message("producer", "Incident HX-9042 payment retry: reversal event RK-33561 confirmed.", ts=9)
+        for name in "ab":
+            self.assertEqual({}, self.dispatch(name, "Stop"))
+
+    def test_direct_mcp_does_not_suppress_antigravity(self):
+        os.environ["T3CODE_THREAD_ID"] = "b"
+        self.assertFalse(hive_auto.context("startup", {}, root=self.root, path=self.path))
+        self.assertIn("ZX-77541", json.dumps(self.dispatch("b")))
+
+    def test_no_adapter_leak_to_unrelated_task(self):
+        self.thread("stranger", driver="claudeAgent")
+        self.message("stranger", "Which settlement reference for payment retry incident HX-9042?", role="user")
+        os.environ["T3CODE_THREAD_ID"] = "stranger"
+        reply = adapter.handle("claude", dict(cwd=str(self.root), session_id="s-stranger",
+                               hook_event_name="UserPromptSubmit"), root=self.root, path=self.path)
+        self.assertEqual({}, reply)
 
 
 if __name__ == "__main__":

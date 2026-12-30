@@ -13,7 +13,8 @@ from hive_state import CONFIG, RETENTION, digest, local, read_json, transaction
 
 ROOT = Path(__file__).resolve().parent
 ACTIVE = ("preparing", "starting", "running", "waiting")
-MAX_THREADS = 32
+MAX_THREADS = 128
+MAX_CANDIDATES = 192
 MAX_FINDINGS = 3
 MAX_UPDATE = 250
 MAX_TURN = 1500
@@ -96,11 +97,11 @@ EDGES = f"""
 def swarm(db, target):
     """Find the active ancestor and its bounded, run-specific delegation tree."""
     node = target.thread, target.run
-    ancestors = set()
+    lineage = []
     while True:
-        if node in ancestors or len(ancestors) >= MAX_THREADS:
+        if node in lineage or len(lineage) >= MAX_THREADS:
             raise ValueError("Invalid delegation ancestry")
-        ancestors.add(node)
+        lineage.append(node)
         parents = db.execute(EDGES + """
             AND s.child_thread_id=? AND cr.run_id=?
             AND pr.status IN (?,?,?,?) AND pr.completed_at IS NULL LIMIT 2""",
@@ -110,22 +111,29 @@ def swarm(db, target):
         if len(parents) != 1:
             raise ValueError("Ambiguous delegation ancestry")
         node = tuple(parents[0][:2])
-    family = [node]
-    for parent in family:
-        children = db.execute(EDGES + """
-            AND s.thread_id=? AND s.run_id=?
+
+    # Always keep this worker's path to the root. Expand a generation per
+    # query, rather than scanning the whole edge table again for every peer.
+    family = list(reversed(lineage))
+    seen = set(family)
+    frontier = family[:]
+    while frontier and len(family) < MAX_THREADS:
+        cells = ",".join("(?,?)" for _ in frontier)
+        values = [part for parent in frontier for part in parent]
+        children = db.execute(EDGES + f"""
+            AND (s.thread_id,s.run_id) IN (VALUES {cells})
             AND pr.status IN ('starting','preparing','running','waiting','completed')
-            ORDER BY s.started_at DESC LIMIT ?""", (target.project, *parent, MAX_THREADS))
+            ORDER BY s.started_at DESC, s.child_thread_id LIMIT ?""",
+                              (target.project, *values, MAX_THREADS))
+        frontier = []
         for child in children:
             key = tuple(child[2:])
-            if key not in family:
+            if key not in seen:
+                seen.add(key)
                 family.append(key)
+                frontier.append(key)
             if len(family) >= MAX_THREADS:
                 break
-        if len(family) >= MAX_THREADS:
-            break
-    if (target.thread, target.run) not in family:
-        return []
     return family
 
 
@@ -152,7 +160,7 @@ class Finding:
     text: str
 
 
-def evidence(db, family, target, since=None):
+def evidence(db, family, target, since=None, query=""):
     rows = []
     own = []
     for tid, run in family:
@@ -169,7 +177,22 @@ def evidence(db, family, target, since=None):
                 own.append(body)
             elif since is None or ts >= since:
                 rows.append(Finding(digest(tid, run), digest(tid, mid), ts, body))
-    return sorted(rows, key=lambda f: f.updated, reverse=True)[:96], own
+    rows.sort(key=lambda f: f.updated, reverse=True)
+    if len(rows) > MAX_CANDIDATES:
+        # Keep each worker's latest observation. Give matching IDs and paths
+        # priority in the remaining slots, then fill by recency.
+        anchors = {w for w in terms(query) if len(w) >= 4 and re.search(r"[._\d-]", w)}
+        latest, matched, other = {}, [], []
+        for row in rows:
+            if row.source not in latest:
+                latest[row.source] = row
+            elif anchors and not anchors.isdisjoint(terms(row.text)):
+                matched.append(row)
+            else:
+                other.append(row)
+        rows = [*latest.values(), *matched, *other][:MAX_CANDIDATES]
+        rows.sort(key=lambda f: f.updated, reverse=True)
+    return rows, own
 
 
 def native_adapter(root, driver):
@@ -318,7 +341,8 @@ def deliver(*, current=None, query="", event="startup", path=DB, root=ROOT, sess
             family = swarm(db, target)
             if len(family) < 2:
                 return ""
-            rows, own = evidence(db, family, target, task_row["requested_at"] if event == "Stop" else None)
+            since = task_row["requested_at"] if event == "Stop" else None
+            rows, own = evidence(db, family, target, since, task_row["prompt"])
         prompt = task_row["prompt"]
         if query and query != prompt:
             prompt += " " + query[:2048]
