@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+import stat
 import tempfile
 import time
 
@@ -73,7 +74,11 @@ def state_path(root):
     # Refuse to open another database through a link, including a linked journal.
     for suffix in ("", "-journal", "-wal", "-shm"):
         entry = local(root, RECEIPTS + suffix)
-        if entry.exists() and (not entry.is_file() or entry.stat().st_nlink != 1):
+        try:
+            info = entry.lstat()  # One look: another agent's journal can vanish at any moment.
+        except OSError:
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
             raise ValueError("Unsafe Hive state path")
     return path
 
