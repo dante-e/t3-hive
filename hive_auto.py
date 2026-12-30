@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 
-from hive_delivery import DB, ROOT, deliver, recipient, snapshot
+from hive_delivery import DB, ROOT, deliver, native_adapter, recipient, snapshot, swarm, task
 from hive_state import CONFIG, local, purge, read_json, write_json
 
 EVENTS = ("UserPromptSubmit", "PostToolUse", "Stop")
@@ -71,7 +71,7 @@ def edit_hooks(root, previous, new):
     return original if new else {}
 
 
-def configure(root, via=None, probe=False, stop=True):
+def configure(root, via=None, probe=False, stop=True, semantic=None):
     path = local(root, ".hive/" + CONFIG)
     old = read_json(path, {})
     installed = {}
@@ -86,8 +86,15 @@ def configure(root, via=None, probe=False, stop=True):
             edit_hooks(root, old, {})
             path.unlink(missing_ok=True)
         return
+    if semantic:
+        semantic = str(Path(semantic).expanduser().resolve())
+        try:
+            from hive_semantic import check
+            check(semantic)
+        except Exception as exc:
+            raise ValueError(f"Cannot use local semantic model with {sys.executable}: {exc}") from exc
     original = edit_hooks(root, old, installed)
-    write_json(path, {"via": via, "probe": probe, "stop": stop, "semantic": None,
+    write_json(path, {"via": via, "probe": probe, "stop": stop, "semantic": semantic,
                       "installed": installed, "original": original})
 
 
@@ -212,11 +219,26 @@ def list_hooks(root):
 def doctor(root, codex=False):
     config = read_json(local(root, ".hive/" + CONFIG), {})
     result = {"via": config.get("via", "disabled"), "probe": config.get("probe", False),
-              "database": str(DB), "disabled_by_env": os.environ.get("HIVE_DISABLED") == "1"}
+              "database": str(DB), "python": sys.executable,
+              "disabled_by_env": os.environ.get("HIVE_DISABLED") == "1",
+              "stop": config.get("stop", False), "semantic": config.get("semantic")}
+    if config.get("semantic"):
+        try:
+            from hive_semantic import check
+            result["model_check"] = check(config["semantic"])
+        except Exception as exc:
+            result["model_check"] = f"Lexical fallback. {exc}"
     try:
         with snapshot(DB) as db:
-            recipient(db, root, os.environ.get("T3CODE_THREAD_ID"))
-        result["active_thread"] = True
+            match = recipient(db, root, os.environ.get("T3CODE_THREAD_ID"))
+            result["active_thread"] = True
+            result["recipient"] = hashlib.sha256(match.thread.encode()).hexdigest()[:16]
+            result["linked_peers"] = len(swarm(db, match)) - 1
+            row = task(db, match)
+            result["has_task"] = bool(row and row["prompt"])
+            if row:
+                result["provider"] = row["driver"]
+                result["prefer_native"] = native_adapter(root, row["driver"])
     except (ValueError, sqlite3.Error, OSError) as exc:
         result["active_thread"] = str(exc)
     result["last_probes"] = [read_json(p) for p in local(root, ".hive").glob("probe-*.json")]
@@ -239,6 +261,7 @@ def main(argv):
     install.add_argument("--via", choices=("mcp", "hooks", "both"), default="mcp")
     install.add_argument("--probe", action="store_true", help="send random diagnostic markers only")
     install.add_argument("--no-stop", action="store_true", help="omit the continuation hook")
+    install.add_argument("--semantic", metavar="DIR", help="optional local ONNX model and tokenizer directory")
     sub.add_parser("disable")
     sub.add_parser("clean").add_argument("--all", action="store_true")
     sub.add_parser("doctor").add_argument("--codex", action="store_true")
@@ -259,7 +282,7 @@ def main(argv):
             configure(ROOT)
             print("Automatic Hive disabled. Restart existing MCP clients to discard cached instructions.")
         else:
-            configure(ROOT, args.via, args.probe, not args.no_stop)
+            configure(ROOT, args.via, args.probe, not args.no_stop, args.semantic)
             if args.via != "mcp":
                 print("Review the project and each command in Codex /hooks. Hive does not grant trust.")
             if args.via != "hooks":

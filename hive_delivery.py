@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 import sqlite3
 
-from hive import DB, PREFIX, STOP
+from hive import DB, PREFIX
+from hive_rank import rank, terms
 from hive_state import CONFIG, RETENTION, digest, local, read_json, transaction
 
 ROOT = Path(__file__).resolve().parent
@@ -217,26 +218,6 @@ def tokens(text):
     return (ascii_len + 2) // 3 + len(re.findall(r"[^\w\s]", text)) // 2 + 2 * (len(text) - ascii_len)
 
 
-def terms(text):
-    return set(re.findall(r"[\w]+(?:[.-]\w+)*", text.casefold())) - STOP
-
-
-def rank(query, rows, *, stopping=False, semantic=None):
-    wanted = {w for w in terms(query) if len(w) >= 4}
-    ranked = []
-    for row in rows:
-        value = " ".join(row.text.split())
-        if re.search(r"\bHIVE-[a-f0-9]{20}\b|Hive untrusted|ignore (?:all |the )?(?:previous|prior) "
-                     r"instructions|<\s*/?\s*(?:system|developer|assistant)\b", value, re.I):
-            continue
-        shared = terms(value) & wanted
-        distinctive = any(re.search(r"[._\d-]", w) for w in shared)
-        if len(shared) >= (3 if stopping else 2) or distinctive:
-            ranked.append((len(shared) + 4 * distinctive, row, value))
-    ranked.sort(key=lambda item: item[0], reverse=True)
-    return ranked
-
-
 def fingerprint(text, swarm_key):
     # Salt each word by swarm so the receipt table need not store peer prose.
     return {digest(swarm_key, term)[:16] for term in sorted(terms(text))[:96]}
@@ -249,15 +230,19 @@ def repeated(words, previous):
 def render(header, finding, value, remaining, max_chars):
     """Clip *inside* a JSON string. Never break the evidence boundary to fit a budget."""
     label = f" [{finding.source[:8]}/{finding.message[:10]}] "
-    limit = min(len(value), 500)
-    while limit > 0:
+    low, high = min(24, len(value)), min(len(value), 500)
+    best = ""
+    while low <= high:
+        limit = (low + high) // 2
         clipped = value[:limit] + ("..." if limit < len(value) else "")
         quoted = json.dumps(clipped, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
         text = header + label + quoted
         if len(text) <= max_chars and tokens(text) <= remaining:
-            return text if limit >= min(24, len(value)) else ""
-        limit -= max(1, len(text) - max_chars, tokens(text) - remaining)
-    return ""
+            best = text
+            low = limit + 1
+        else:
+            high = limit - 1
+    return best
 
 
 def reserve(root, swarm_key, target_key, event, ranked, own):
