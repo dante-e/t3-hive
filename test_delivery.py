@@ -55,13 +55,17 @@ class Delivery(Project):
         self.assertIn("8MB", text)
         self.assertNotIn("private", text)
 
-    def test_nested_but_only_while_parent_run_active(self):
+    def test_nested_and_after_the_lead_ends_its_turn(self):
         self.thread("c", parent="a")
         self.message("c", "TX-11000", role="user")
-        self.assertIn("8MB", self.receive(current="c"))
         self.sql("UPDATE _t_runs SET status='completed',completed_at=12 WHERE thread_id='root'")
-        self.assertFalse(self.receive())
+        self.assertIn("8MB", self.receive(current="c"))
+        self.assertIn("8MB", self.receive())
+        # A finished agent gets nothing, and neither do workers of a cancelled lead.
         self.assertFalse(self.receive(current="root"))
+        self.assertEqual(purge(self.root, all_rows=True), 2)
+        self.sql("UPDATE _t_runs SET status='cancelled' WHERE thread_id='root'")
+        self.assertFalse(self.receive())
 
     def test_stale_task_or_missing_identity(self):
         self.assertFalse(self.receive(current=None))

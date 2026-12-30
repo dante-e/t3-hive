@@ -95,7 +95,11 @@ EDGES = f"""
 
 
 def swarm(db, target):
-    """Find the active ancestor and its bounded, run-specific delegation tree."""
+    """Find the first ancestor and its bounded, run-specific delegation tree.
+
+    A lead often starts its workers and ends its turn, so a finished parent run still links
+    the workers that it started. The caller itself always has to be running.
+    """
     node = target.thread, target.run
     lineage = []
     while True:
@@ -104,8 +108,8 @@ def swarm(db, target):
         lineage.append(node)
         parents = db.execute(EDGES + """
             AND s.child_thread_id=? AND cr.run_id=?
-            AND pr.status IN (?,?,?,?) AND pr.completed_at IS NULL LIMIT 2""",
-                             (target.project, *node, *ACTIVE)).fetchall()
+            AND pr.status IN ('starting','preparing','running','waiting','completed') LIMIT 2""",
+                             (target.project, *node)).fetchall()
         if not parents:
             break
         if len(parents) != 1:
@@ -158,6 +162,7 @@ class Finding:
     message: str
     updated: str
     text: str
+    shared: bool = False
 
 
 def evidence(db, family, target, since=None, query=""):
@@ -256,7 +261,9 @@ def reserve(root, swarm_key, target_key, event, ranked, own):
         for tid, msg, words, cost, kind in db.execute(
                 "SELECT target,message,fingerprint,cost,event FROM receipts WHERE swarm=?", (swarm_key,)):
             history.setdefault(tid, []).append(set(words.split()))
-            if tid == target_key:
+            if tid == target_key and kind in ("tool", "asked"):
+                seen.add(msg)  # Hive's own tools have a separate budget.
+            elif tid == target_key:
                 if event == kind == "Stop":
                     return ""
                 remaining -= cost
@@ -274,7 +281,11 @@ def reserve(root, swarm_key, target_key, event, ranked, own):
             if finding.message in seen:
                 continue
             words = fingerprint(value, swarm_key)
-            if not words or repeated(words, previous) or repeated(words, history.get(finding.source, [])):
+            if not words:
+                continue
+            # Shared findings are deliberate and often differ in one name or number only.
+            if not finding.shared and (repeated(words, previous) or
+                                       repeated(words, history.get(finding.source, []))):
                 continue
             text = render(context, finding, value, remaining, MCP_CHARS if event == "startup" else 900)
             if not text:
@@ -328,10 +339,15 @@ def deliver(*, current=None, query="", event="startup", path=DB, root=ROOT, sess
             since = task_row["requested_at"] if event == "Stop" else None
             rows, own = evidence(db, family, target, since, task_row["prompt"])
         prompt = task_row["prompt"]
+        swarm_key = digest(str(Path(path).resolve()), target.project, family[0])
+        if config.get("share", True):
+            from hive_share import shared_evidence
+            shared, asked = shared_evidence(root, swarm_key, digest(target.thread, target.run))
+            rows += [Finding(s.source, s.message, "", f"({s.status}) {s.text}", True) for s in shared]
+            prompt = asked or prompt
         if query and query != prompt:
             prompt += " " + query[:2048]
         ranked = rank(prompt, rows, stopping=event == "Stop", semantic=config.get("semantic"))
-        swarm_key = digest(str(Path(path).resolve()), target.project, family[0])
         return reserve(root, swarm_key, digest(target.thread, target.run), event, ranked, own)
     except Exception:
         # No unscoped fallback, raw error output or change to normal tool/turn processing.

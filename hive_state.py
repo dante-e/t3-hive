@@ -1,4 +1,4 @@
-"""Project-local settings and content-free delivery receipts."""
+"""Project-local settings, content-free delivery receipts and findings that agents chose to share."""
 from contextlib import closing, contextmanager
 import hashlib
 import json
@@ -27,9 +27,14 @@ RETENTION = 7 * 24 * 3600
 def local(root, name):
     """Keep generated files in this checkout, including on junction-aware Windows."""
     path = root / name
-    if path.resolve() != path.absolute():
-        raise ValueError(f"Refusing redirected path {name}")
-    return path
+    for wait in (0.01, 0.03, 0.1, None):
+        if path.resolve() == path.absolute():
+            return path
+        # Windows can misreport a file that another agent is creating or deleting right now.
+        # A real link still points elsewhere on the next look.
+        if wait:
+            time.sleep(wait)
+    raise ValueError(f"Refusing redirected path {name}")
 
 
 def read_json(path, default=None):
@@ -71,10 +76,10 @@ def state_path(root):
 
 
 @contextmanager
-def transaction(root):
+def transaction(root, timeout=0.25):
     path = state_path(root)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with closing(sqlite3.connect(path, timeout=0.25)) as db, db:
+    with closing(sqlite3.connect(path, timeout=timeout)) as db, db:
         # Keep the check, token reservation and insert atomic across separate hook processes.
         db.execute("BEGIN IMMEDIATE")
         db.execute("""CREATE TABLE IF NOT EXISTS receipts(
@@ -89,6 +94,10 @@ def purge(root, *, all_rows=False):
     if not state_path(root).exists():
         return 0
     with transaction(root) as db:
+        for table in ("shares", "asks"):
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
+                db.execute(f"DELETE FROM {table} WHERE created < ?",
+                           (float("inf") if all_rows else time.time() - RETENTION,))
         if all_rows:
             return db.execute("DELETE FROM receipts").rowcount
         return db.execute("DELETE FROM receipts WHERE created < ?", (time.time() - RETENTION,)).rowcount
