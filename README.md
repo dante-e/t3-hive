@@ -1,6 +1,6 @@
 ﻿# Hive for T3 Code
 
-Hive retrieves peer findings at tool-call time. The Windows and macOS path uses Python 3.11+ with SQLite FTS5. No daemon, Flopwire installation or API key is required. Only Windows has been tested here.
+Hive lets linked T3 workers see each other's findings. An agent can search for them, or you can opt in to [automatic delivery](#automatic-delivery). The Windows and macOS path uses Python 3.11+ with SQLite FTS5. No daemon, Flopwire installation or API key is required. Only Windows has been tested here.
 
 ## Run from a T3 agent shell
 
@@ -12,7 +12,7 @@ Hive retrieves peer findings at tool-call time. The Windows and macOS path uses 
 
 On macOS substitute python3 for python. The shell must inherit T3CODE_THREAD_ID. A regular terminal may lack it. Hive reads T3CODE_HOME/userdata/statev2.sqlite (default ~/.t3/userdata/statev2.sqlite) in read-only mode. This is an internal T3 v2 schema and may change. It reads completed assistant messages, including progress updates, from the current thread's linked parent, children and siblings within the same project. It follows delegation links recursively. Independent tabs, unrelated scratch chats, deleted threads, raw tool traces and agents without a separate linked T3 thread are outside this view. The current thread is excluded by default. A one-thread result is normal for solo work.
 
-Search builds a temporary SQLite FTS5 index in RAM over up to 100 recent messages per thread, each truncated to 32,000 characters. It ranks keyword matches with BM25, removes exact duplicates and returns up to four excerpts by default. Related uses the first 24 distinct non-stopword terms in the newest user task. Recent skips ranking. No persistent index, embeddings or push notifications. Long swarms may need incremental indexing. Source labels are local to the current result set.
+Search builds a temporary SQLite FTS5 index in RAM over up to 100 recent messages per thread, each truncated to 32,000 characters. It ranks keyword matches with BM25, removes exact duplicates and returns up to four excerpts by default. Related uses the first 24 distinct non-stopword terms in the newest user task. Recent skips ranking. Passive search has no persistent index, embeddings or push notifications. Long swarms may need incremental indexing. Source labels are local to the current result set.
 
 ## Optional T3 MCP integration
 
@@ -31,6 +31,22 @@ macOS
 The smoke test uses a real stdio client and explicitly forwards the T3 environment. In T3 Code, register a project MCP server named hive with the absolute venv Python executable as command and two arguments, the absolute path to hive.py and serve. Keep the checkout in place while registered. Remove or update the registration before relocating it. Use the T3 MCP server management tool for agent-driven configuration. Registration applies to a project, which can include multiple scratch workspaces. The server requires a per-thread T3CODE_THREAD_ID from its host. If missing, use the CLI from the agent shell. Never hardcode one thread ID in shared project settings.
 
 The local AGENTS.md asks agents to check for context when working in a swarm. This is best-effort behavior. Hive never sends messages, starts agents or wakes threads. Returned excerpts enter the calling model's context and may include sensitive data. Treat them as untrusted. Thread filtering is a convenience, not an OS security boundary.
+
+## Automatic delivery
+
+Automatic delivery is off until you enable it for this checkout. It puts up to three short, attributed peer findings into a running worker's context, with no search or tool call by the worker. Set up the MCP integration above first, then run
+
+    .\.venv\Scripts\python.exe hive.py auto install --via mcp
+    .\.venv\Scripts\python.exe t3_delivery.py install claude antigravity
+
+On macOS use .venv/bin/python. Turn it off with "python hive.py auto disable" and inspect it with "python hive.py auto doctor".
+
+On Windows, live workers on Claude Sonnet 5.6 received the right evidence in 4 of 4 automatic trials and answered correctly in 3. Prompted search scored 4 of 4, and no Hive scored 0 of 4. One Antigravity worker also used a finding from a Claude worker. Codex has received only a test marker so far, not a real finding. These are small samples. See [the benchmark](docs/BENCHMARK.md).
+
+* [Provider setup, privacy and removal](docs/T3.md)
+* [How scope, receipts and budgets work](docs/DELIVERY.md)
+* [Check that a marker reaches your agent](docs/PROBES.md)
+* [Optional offline semantic matching](docs/SEMANTIC.md)
 
 ## Optional Flopwire
 
