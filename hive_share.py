@@ -10,7 +10,7 @@ import re
 import time
 from types import SimpleNamespace
 
-from hive import DB, PREFIX, collect
+from hive import DB, PREFIX, caller, collect
 from hive_delivery import MAX_CANDIDATES, evidence, recipient, snapshot, swarm, task, tokens
 from hive_rank import DANGEROUS, SENSITIVE, clean, features, rank
 from hive_state import CONFIG, PROJECT, RETENTION, digest, local, read_json, state_path, transaction
@@ -80,7 +80,7 @@ def locate(current, path, root):
     if not enabled(root):
         raise ValueError("Hive sharing is off for this project. Continue without it.")
     with snapshot(path) as db:
-        target = recipient(db, root, current or os.getenv("T3CODE_THREAD_ID"))
+        target = recipient(db, root, current or caller())
         family = swarm(db, target)
         row = task(db, target)
         prompt = row["prompt"] if row and row["prompt"] else ""
@@ -290,7 +290,7 @@ def look(query="", next="", limit=5, *, current=None, path=DB, root=None):
         found = best(query, rows + place.messages) if query else rows
         lines = pick(db, place, found, now, limit=limit)
         if query and not lines:
-            lines = history(query, current or os.getenv("T3CODE_THREAD_ID"), path)
+            lines = history(query, current or caller(), path)
         fresh, busy, left = update(db, place, now)
     if lines:
         head = "\n".join([f"From teammates {WARNING}:", *lines])
@@ -314,7 +314,7 @@ def team_size(current=None, path=DB, root=None):
     """How many linked agents this one has right now, or 0 when that is unknown."""
     try:
         with snapshot(path) as db:
-            target = recipient(db, Path(root or PROJECT).resolve(), current or os.getenv("T3CODE_THREAD_ID"))
+            target = recipient(db, Path(root or PROJECT).resolve(), current or caller())
             return len(swarm(db, target)) - 1
     except Exception:
         return 0

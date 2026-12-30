@@ -7,12 +7,34 @@ import shutil
 import sqlite3
 import subprocess
 from contextlib import closing
+from contextvars import ContextVar
 from pathlib import Path
 
 HOME = Path(os.getenv("T3CODE_HOME", Path.home() / ".t3"))
 DB = HOME / "userdata" / "statev2.sqlite"
 PREFIX = "orchestration_v2_projection_"
 STOP = set("a an and are as at be by can do for from how i in is it of on or that the this to what with you".split())
+
+
+SESSION = ContextVar("hive_session", default="")
+
+
+def caller(path=None):
+    """The calling T3 thread. OpenCode gives no thread ID, so Hive's plugin adds its session instead.
+
+    The plugin sets the session on every call. It wins over a thread ID that a model typed itself.
+    """
+    session = SESSION.get() or os.getenv("HIVE_SESSION", "")
+    if not session:
+        return os.getenv("T3CODE_THREAD_ID")
+    with closing(sqlite3.connect((path or DB).resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+        rows = db.execute(f"""SELECT t.thread_id FROM {PREFIX}threads t JOIN {PREFIX}provider_threads p
+            ON p.thread_id=t.thread_id AND p.provider_thread_id=t.active_provider_thread_id
+            WHERE p.driver='opencode' AND t.deleted_at IS NULL AND CASE WHEN json_valid(p.payload_json)
+              THEN json_extract(p.payload_json,'$.nativeThreadRef.nativeId') END=? LIMIT 2""", (session,)).fetchall()
+    if len(rows) != 1:
+        raise ValueError("This OpenCode session is not linked to a T3 thread.")
+    return rows[0][0]
 
 
 def scope(db, current):
@@ -99,9 +121,9 @@ def retrieve(query="", include_self=False, limit=4, *, path=DB, current=None, ro
     ref = re.fullmatch(r"\[([0-9a-f]{8})/([0-9a-f]{10})\]", query.strip())
     if ref:
         from hive_state import PROJECT
-        return read_reference(*ref.groups(), current or os.getenv("T3CODE_THREAD_ID"), path,
+        return read_reference(*ref.groups(), current or caller(), path,
                               root or PROJECT)
-    count, rows = collect(path, current or os.getenv("T3CODE_THREAD_ID"), include_self)
+    count, rows = collect(path, current or caller(), include_self)
     limit = min(8, max(1, limit))
     terms = list(dict.fromkeys(t for t in re.findall(r"[^\W_]+", query.lower()) if t not in STOP))[:24]
     if query.strip() and not terms:
@@ -133,7 +155,7 @@ def is_child(path=DB, current=None):
     try:
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
             return bool(db.execute(f"SELECT 1 FROM {PREFIX}subagents WHERE child_thread_id=?",
-                                   (current or os.getenv("T3CODE_THREAD_ID"),)).fetchone())
+                                   (current or caller(),)).fetchone())
     except sqlite3.Error:
         return True
 
@@ -184,7 +206,7 @@ def ask(query="", next="", limit=5, **where):
 
 def assignment(path=DB, current=None):
     """The words of the caller's latest task."""
-    current = current or os.getenv("T3CODE_THREAD_ID")
+    current = current or caller()
     if not current:
         raise ValueError("Missing T3CODE_THREAD_ID.")
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
@@ -206,7 +228,18 @@ def serve():
     context = startup()
     if context:
         instructions = context + " " + instructions
-    app = FastMCP("Hive", instructions=instructions)
+
+    class Server(FastMCP):
+        async def call_tool(self, name, arguments):
+            # Not part of the tools' schema: only the OpenCode plugin fills it in.
+            arguments = dict(arguments or {})
+            token = SESSION.set(str(arguments.pop("hive_session", "") or ""))
+            try:
+                return await super().call_tool(name, arguments)
+            finally:
+                SESSION.reset(token)
+
+    app = Server("Hive", instructions=instructions)
 
     @app.tool()
     def hive_share(about: str, finding: str, status: Literal["proven", "hunch", "dead-end"], next: str = "") -> str:

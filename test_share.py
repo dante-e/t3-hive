@@ -147,6 +147,16 @@ class Sharing(Project):
         self.assertNotIn("blue", text)
         self.assertNotIn("colour is red", self.share("bob", "a_1", "on when legs is 1"))
 
+    def test_opencode_session_identifies_the_caller(self):
+        self.thread("open", driver="opencode", parent="root")
+        self.share("ann", "a_4", "on when colour is red")
+        with patch.dict(os.environ, HIVE_SESSION="s-open", T3CODE_THREAD_ID="ann"), patch.object(hive, "DB", self.path):
+            self.assertEqual(hive.caller(), "open")
+            self.assertIn("colour is red", self.look(None, "a_4"))
+            os.environ["HIVE_SESSION"] = "s-ann"  # Not an OpenCode session
+            with self.assertRaises(ValueError):
+                hive.caller()
+
     def test_off_and_clean(self):
         self.share("ann", "a_4", "on when colour is red")
         purge(self.root, all_rows=True)
