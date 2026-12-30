@@ -9,7 +9,7 @@ from hive import STOP
 
 # Instruction words and the host's common task framing make poor evidence of a match.
 NOISE = STOP | set("""
-about after again all also any answer are based before being check code complete context
+absent about after again all also any answer are based before being check code complete context
 could data did does done each evidence exact file files find first finding findings found
 from give have here hive into just know latest like look make more must need none only
 other output peer please project provide read report result return same see should show
@@ -36,7 +36,10 @@ SENSITIVE = re.compile(
     r"(?:^|[^\w]|_)(?:password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token)"
     r"""["']?\s*[:=]\s*["']?[^\s"',;]{8,}""",
     re.I)
-PLAN = re.compile(r"^(?:i['’]ll|we['’]ll|i will|we will|i am going to|let me)\b", re.I)
+PLAN = re.compile(r"^(?:i['’]ll|we['’]ll|i will|we will|i am going to|let me|"
+                  r"(?:i['’]m|we['’]re) (?:checking|reading|looking up|inspecting))\b", re.I)
+# Only a message that is nothing but a quoted command. "Running X twice corrupts Y" is a finding.
+COMMAND = re.compile(r"(?:(?:(?:i['’]m|we['’]re) )?(?:running|checking) )?`[^`]+`[.:]?", re.I)
 
 
 def clean(text):
@@ -109,7 +112,9 @@ def rank(query, rows, *, stopping=False, semantic=None):
         value = clean(row.text)
         if not value or DANGEROUS.search(value) or SENSITIVE.search(value):
             continue
-        if PLAN.match(value) and not re.search(r"[.!?] .", value):
+        if COMMAND.fullmatch(value):
+            continue
+        if PLAN.match(value) and not re.search(r"[.!?] .|\b(?:failed|found|returned|showed|confirmed)\b", value, re.I):
             continue
         found = features(value)
         if not found.words or conflict(wanted, found):
@@ -117,7 +122,7 @@ def rank(query, rows, *, stopping=False, semantic=None):
         shared = wanted.words & found.words
         entities = (wanted.entities | found.entities) & shared
         exact = wanted.tickets & found.tickets
-        if wanted.tickets and not exact and not entities:
+        if wanted.tickets and not exact and not any(re.search(r"[_.\d-]", w) for w in entities):
             continue
         counts.update(shared)
         candidates.append((row, value, shared, entities, exact))
