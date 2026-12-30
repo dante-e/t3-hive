@@ -1,6 +1,7 @@
 import json
 import os
 import shutil
+import re
 import sqlite3
 import subprocess
 import sys
@@ -12,6 +13,7 @@ from unittest.mock import patch
 
 import t3_delivery as adapter
 import hive_auto
+import hive
 from test_auto import Project
 
 
@@ -236,6 +238,20 @@ class MixedProviders(Project):
         os.environ["T3CODE_THREAD_ID"] = "b"
         self.assertFalse(hive_auto.context("startup", {}, root=self.root, path=self.path))
         self.assertIn("ZX-77541", json.dumps(self.dispatch("b")))
+
+    def test_reference_follows_only_an_actual_receipt(self):
+        self.sql("DELETE FROM _t_messages WHERE thread_id='producer'")
+        self.message("producer", "HX-9042 payment retry settlement. " + "detail " * 120 + "end proof", ts=6)
+        reply = self.dispatch("a")
+        body = reply["hookSpecificOutput"]["additionalContext"]
+        ref = re.search(r"\[[a-f0-9]{8}/[a-f0-9]{10}\]", body).group()
+        self.assertNotIn("end proof", body)
+        def read(name):
+            return hive.retrieve(ref, current=name, path=self.path, root=self.root)["hits"]
+        self.assertFalse(read("b"))
+        self.assertIn("end proof", read("a")[0]["excerpt"])
+        self.sql("UPDATE _t_threads SET archived_at=99 WHERE thread_id='producer'")
+        self.assertFalse(read("a"))
 
     def test_no_adapter_leak_to_unrelated_task(self):
         self.thread("stranger", driver="claudeAgent")
