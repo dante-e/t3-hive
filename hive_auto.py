@@ -1,0 +1,274 @@
+"""Project opt-in, Codex command hooks and per-process MCP startup context."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import shlex
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+from hive_delivery import DB, ROOT, recipient, snapshot
+
+EVENTS = ("UserPromptSubmit", "PostToolUse", "Stop")
+MAX_INPUT = 1024 * 1024
+CONFIG = "automatic.json"
+
+
+def local(root, name):
+    """Keep generated files in this checkout, including on junction-aware Windows."""
+    path = root / name
+    if path.resolve() != path.absolute():
+        raise ValueError(f"Refusing redirected path {name}")
+    return path
+
+
+def read_json(path, default=None):
+    if not path.exists():
+        return default
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def write_json(path, value):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    f = tempfile.NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", delete=False)
+    tmp = Path(f.name)
+    try:
+        with f:
+            json.dump(value, f, indent=2)
+            f.write("\n")
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def hook_command(root):
+    # Use the installing Python, including a venv, even in a desktop host with a different PATH.
+    python = os.path.abspath(sys.executable)
+    script = str(root / "hive.py")
+    if os.name == "nt":
+        if any(c in python + script for c in '"%!\r\n$' + chr(96)):
+            raise ValueError("Move Hive and Python to Windows paths without shell expansion characters")
+        if any(c in python for c in " ()&^'"):
+            # PowerShell and cmd both accept an unquoted executable name followed by this command.
+            quote = lambda s: "'" + s.replace("'", "''") + "'"
+            return f'powershell.exe -NoProfile -NonInteractive -Command "& {quote(python)} {quote(script)} auto hook"'
+        return f'{python} "{script}" auto hook'
+    return shlex.join([python, script, "auto", "hook"])
+
+
+def edit_hooks(root, previous, new):
+    """Remove only the exact groups we installed. Leave other handlers alone."""
+    old = previous.get("installed", {})
+    if not old and not new:
+        return {}
+    path = local(root, ".codex/hooks.json")
+    data = read_json(path, {})
+    original = previous.get("original") or {
+        "created": not path.exists(), "section": "hooks" in data,
+        "empty": [key for key, val in data.get("hooks", {}).items() if val == []]}
+    groups = data.setdefault("hooks", {})
+    if not isinstance(groups, dict):
+        raise ValueError("Expected a hooks object in .codex/hooks.json")
+    for event, group in old.items():
+        entries = groups.get(event, [])
+        if not isinstance(entries, list) or entries.count(group) != 1:
+            if path.exists():
+                raise ValueError(f"Modified {event} group in {path}. Check before removing")
+        else:
+            entries.remove(group)
+            if not entries and event not in original["empty"]:
+                del groups[event]
+    for event, group in new.items():
+        entries = groups.setdefault(event, [])
+        if not isinstance(entries, list) or group in entries:
+            raise ValueError(f"Review existing {event} hook groups before installing")
+        entries.append(group)
+    if not groups and not original["section"]:
+        del data["hooks"]
+    if not data and original["created"]:
+        path.unlink(missing_ok=True)
+    elif path.exists() or new:
+        write_json(path, data)
+    return original if new else {}
+
+
+def configure(root, via=None, probe=False, stop=True):
+    path = local(root, ".hive/" + CONFIG)
+    old = read_json(path, {})
+    installed = {}
+    if via in ("hooks", "both"):
+        command = hook_command(root)
+        installed = {e: {"hooks": [{"type": "command", "command": command, "timeout": 3}]}
+                     for e in EVENTS if e != "Stop" or stop}
+    if not via:
+        if old:
+            # Leave enough information to retry removal after a user edit.
+            write_json(path, {**old, "via": "disabled"})
+            edit_hooks(root, old, {})
+            path.unlink(missing_ok=True)
+        return
+    original = edit_hooks(root, old, installed)
+    write_json(path, {"via": via, "probe": probe, "stop": stop, "semantic": None,
+                      "installed": installed, "original": original})
+
+
+def probe(root, event, current, session=None, path=DB):
+    """A fresh value is generated only inside the invoked transport, never in the task."""
+    marker = "HIVE-" + secrets.token_hex(10)
+    entry = {"event": event, "marker": marker, "time": int(time.time()), "t3_env": bool(current)}
+    try:
+        with snapshot(path) as db:
+            match = recipient(db, root, current, session)
+        entry["recipient"] = hashlib.sha256(match.thread.encode()).hexdigest()[:16]
+    except (ValueError, sqlite3.Error, OSError) as exc:
+        entry["unresolved"] = str(exc)
+    write_json(local(root, f".hive/probe-{event}.json"), entry)
+    if event == "Stop" or (event == "startup" and "unresolved" in entry):
+        return ""
+    return "Hive diagnostic marker " + marker
+
+
+def context(event, payload, *, root=ROOT, path=DB):
+    if os.environ.get("HIVE_DISABLED") == "1":
+        return ""
+    config = read_json(local(root, ".hive/" + CONFIG))
+    transport = "mcp" if event == "startup" else "hooks"
+    if not config or config["via"] not in (transport, "both"):
+        return ""
+    current = os.environ.get("T3CODE_THREAD_ID")
+    session = None
+    if transport == "hooks":
+        if event not in EVENTS or event not in config["installed"] or payload.get("agent_id"):
+            return ""
+        cwd = Path(payload["cwd"])
+        if not cwd.is_absolute() or not cwd.resolve().is_relative_to(root):
+            return ""
+        session = payload["session_id"]
+        if not session or not payload.get("turn_id"):
+            return ""
+    if config["probe"]:
+        return probe(root, event, current, session, path)
+    return ""
+
+
+def startup():
+    # An invalid opt-in, inaccessible DB or old projection must never break passive MCP.
+    try:
+        return context("startup", {})
+    except Exception:
+        return ""
+
+
+def hook():
+    try:
+        data = sys.stdin.buffer.read(MAX_INPUT + 1)
+        if len(data) > MAX_INPUT:
+            return
+        payload = json.loads(data)
+        event = payload["hook_event_name"]
+        if event not in EVENTS:
+            return
+        result = context(event, payload)
+        if result:
+            if event == "Stop":
+                output = {"decision": "block", "reason": result}
+            else:
+                output = {"hookSpecificOutput": {"hookEventName": event, "additionalContext": result}}
+            print(json.dumps(output))
+    except Exception:
+        # Empty stdout and exit 0 let Codex continue unmodified, including on bad JSON.
+        return
+
+
+def list_hooks(root):
+    """Ask a fresh local Codex app-server about discovery. Never set trust or start a turn."""
+    exe = shutil.which("codex")
+    if not exe:
+        raise ValueError("Codex CLI not found")
+    init = {"clientInfo": {"name": "hive", "title": "Hive diagnostics", "version": "0.2"},
+            "capabilities": {"experimentalApi": True}}
+    with subprocess.Popen([exe, "app-server", "--stdio"], cwd=root, encoding="utf-8",
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as p:
+        timer = threading.Timer(10, p.kill)
+        timer.start()
+        try:
+            for i, method, params in [(1, "initialize", init), (None, "initialized", {}),
+                                      (2, "hooks/list", {"cwds": [str(root)]})]:
+                rpc = {"method": method, "params": params}
+                if i:
+                    rpc["id"] = i
+                print(json.dumps(rpc), file=p.stdin, flush=True)
+                if not i:
+                    continue
+                for line in p.stdout:
+                    response = json.loads(line)
+                    if response.get("id") == i:
+                        break
+                else:
+                    raise ValueError("Codex did not respond")
+                if "error" in response:
+                    raise ValueError(response["error"]["message"])
+            return response["result"]["data"][0]
+        finally:
+            p.stdin.close()
+            p.wait()
+            timer.cancel()
+
+
+def doctor(root, codex=False):
+    config = read_json(local(root, ".hive/" + CONFIG), {})
+    result = {"via": config.get("via", "disabled"), "probe": config.get("probe", False),
+              "database": str(DB), "disabled_by_env": os.environ.get("HIVE_DISABLED") == "1"}
+    try:
+        with snapshot(DB) as db:
+            recipient(db, root, os.environ.get("T3CODE_THREAD_ID"))
+        result["active_thread"] = True
+    except (ValueError, sqlite3.Error, OSError) as exc:
+        result["active_thread"] = str(exc)
+    result["last_probes"] = [read_json(p) for p in local(root, ".hive").glob("probe-*.json")]
+    if codex:
+        data = list_hooks(root)
+        commands = [x["hooks"][0]["command"] for x in config.get("installed", {}).values()]
+        result["codex_hooks"] = [{k: h.get(k) for k in ("eventName", "enabled", "trustStatus")}
+                                 for h in data["hooks"] if h.get("command") in commands]
+        result["codex_errors"] = len(data.get("errors", []))
+        result["codex_warnings"] = len(data.get("warnings", []))
+        if commands and not result["codex_hooks"]:
+            result["codex_hint"] = "No Hive command discovered. Check project trust, /hooks and host policy."
+    print(json.dumps(result, indent=2))
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog="hive.py auto")
+    sub = parser.add_subparsers(required=True, dest="action")
+    install = sub.add_parser("install")
+    install.add_argument("--via", choices=("mcp", "hooks", "both"), default="mcp")
+    install.add_argument("--probe", action="store_true", help="send random diagnostic markers only")
+    install.add_argument("--no-stop", action="store_true", help="omit the continuation hook")
+    sub.add_parser("disable")
+    sub.add_parser("doctor").add_argument("--codex", action="store_true")
+    sub.add_parser("hook")
+    args = parser.parse_args(argv)
+    try:
+        if args.action == "hook":
+            hook()
+        elif args.action == "doctor":
+            doctor(ROOT, args.codex)
+        elif args.action == "disable":
+            configure(ROOT)
+            print("Automatic Hive disabled. Restart existing MCP clients to discard cached instructions.")
+        else:
+            configure(ROOT, args.via, args.probe, not args.no_stop)
+            if args.via != "mcp":
+                print("Review the project and each command in Codex /hooks. Hive does not grant trust.")
+            if args.via != "hooks":
+                print("Start a fresh per-thread Hive MCP server to load these settings.")
+    except (ValueError, TypeError, AttributeError, KeyError, OSError, sqlite3.Error) as exc:
+        parser.exit(1, f"Hive: {exc}\n")
