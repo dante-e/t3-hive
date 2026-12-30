@@ -151,6 +151,16 @@ console.log(JSON.stringify(output.system));
             adapter.configure(self.root, "opencode", enable=True)
             self.assertEqual({"context": "peer evidence"}, self.event("opencode", "PreInvocation"))
 
+    def test_tool_paths_are_relevant_but_tool_output_is_not_evidence(self):
+        adapter.configure(self.root, "claude", enable=True)
+        with patch("hive_delivery.deliver", return_value="") as deliver:
+            self.event(event="PostToolUse", tool_name="Read", tool_input={"file_path":"src/retry.py"},
+                       tool_response="private output")
+            self.assertEqual("src/retry.py", deliver.call_args.kwargs["query"])
+            self.event(event="PostToolUse", tool_name="mcp__hive__hive_search")
+            self.event(event="PostToolUse", tool_name="Bash", tool_input={"command":"python hive.py recent"})
+            deliver.assert_called_once()
+
     def test_bad_input_fails_open(self):
         for provider in adapter.LOCATIONS:
             p = subprocess.run([sys.executable, adapter.__file__, "hook", provider],

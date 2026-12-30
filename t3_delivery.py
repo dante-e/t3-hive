@@ -204,9 +204,20 @@ def handle(provider, payload, *, root=ROOT, path=DB):
                    {**probe, "marker": marker,
                     "recipient": hashlib.sha256(target.thread.encode()).hexdigest()[:16]})
         return response(provider, event, "Hive diagnostic marker " + marker)
+    query = ""
+    if event == "PostToolUse":
+        # A manual lookup already delivers evidence. Don't feed its result back.
+        name = payload.get("tool_name", "")
+        if name.startswith(("mcp__hive__", "hive_")):
+            return {}
+        details = payload.get("tool_input")
+        if isinstance(details, dict):
+            query = " ".join(str(details.get(k, "")) for k in ("file_path", "path", "command")).strip()
+            if "hive.py" in query:
+                return {}
     from hive_delivery import deliver
     kind = "PostToolUse" if event == "PreInvocation" else event
-    evidence = deliver(current=target.thread, query="", event=kind, path=path, root=root)
+    evidence = deliver(current=target.thread, query=query, event=kind, path=path, root=root)
     return response(provider, event, evidence)
 
 
