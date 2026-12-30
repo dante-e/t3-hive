@@ -98,8 +98,9 @@ def retrieve(query="", include_self=False, limit=4, *, path=DB, current=None, ro
     """Return bounded, deduplicated evidence. Empty query is the recent feed."""
     ref = re.fullmatch(r"\[([0-9a-f]{8})/([0-9a-f]{10})\]", query.strip())
     if ref:
+        from hive_state import PROJECT
         return read_reference(*ref.groups(), current or os.getenv("T3CODE_THREAD_ID"), path,
-                              root or Path(__file__).resolve().parent)
+                              root or PROJECT)
     count, rows = collect(path, current or os.getenv("T3CODE_THREAD_ID"), include_self)
     limit = min(8, max(1, limit))
     terms = list(dict.fromkeys(t for t in re.findall(r"[^\W_]+", query.lower()) if t not in STOP))[:24]

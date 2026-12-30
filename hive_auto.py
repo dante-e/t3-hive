@@ -14,7 +14,7 @@ import threading
 import time
 
 from hive_delivery import DB, ROOT, deliver, native_adapter, recipient, snapshot, swarm, task
-from hive_state import CONFIG, local, purge, read_json, write_json
+from hive_state import CONFIG, local, purge, read_json, script_args, write_json
 
 EVENTS = ("UserPromptSubmit", "PostToolUse", "Stop")
 MAX_INPUT = 1024 * 1024
@@ -23,16 +23,18 @@ MAX_INPUT = 1024 * 1024
 def hook_command(root):
     # Use the installing Python, including a venv, even in a desktop host with a different PATH.
     python = os.path.abspath(sys.executable)
-    script = str(root / "hive.py")
+    scripts = script_args(root, "hive.py")
     if os.name == "nt":
-        if any(c in python + script for c in '"%!\r\n$' + chr(96)):
+        if any(c in python + "".join(scripts) for c in '"%!\r\n$' + chr(96)):
             raise ValueError("Move Hive and Python to Windows paths without shell expansion characters")
         if any(c in python for c in " ()&^'"):
             # PowerShell and cmd both accept an unquoted executable name followed by this command.
             quote = lambda s: "'" + s.replace("'", "''") + "'"
-            return f'powershell.exe -NoProfile -NonInteractive -Command "& {quote(python)} {quote(script)} auto hook"'
-        return f'{python} "{script}" auto hook'
-    return shlex.join([python, script, "auto", "hook"])
+            args = " ".join(quote(s) for s in [python, *scripts])
+            return f'powershell.exe -NoProfile -NonInteractive -Command "& {args} auto hook"'
+        args = " ".join(f'"{s}"' for s in scripts)
+        return f'{python} {args} auto hook'
+    return shlex.join([python, *scripts, "auto", "hook"])
 
 
 def edit_hooks(root, previous, new):

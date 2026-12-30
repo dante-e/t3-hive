@@ -10,9 +10,8 @@ import sqlite3
 
 from hive import DB, PREFIX
 from hive_rank import rank, terms
-from hive_state import CONFIG, RETENTION, digest, local, read_json, transaction
+from hive_state import CONFIG, PROJECT as ROOT, RETENTION, digest, local, read_json, transaction
 
-ROOT = Path(__file__).resolve().parent
 ACTIVE = ("preparing", "starting", "running", "waiting")
 MAX_THREADS = 128
 MAX_CANDIDATES = 192

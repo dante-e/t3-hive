@@ -7,6 +7,18 @@ import sqlite3
 import tempfile
 import time
 
+SOURCE = Path(__file__).resolve().parent
+PROJECT = SOURCE
+
+
+def script_args(root, filename):
+    """Keep code in the Hive checkout and configuration in the selected project."""
+    if root == SOURCE:
+        return [str(SOURCE / filename)]
+    prefix = [str(SOURCE / "hive_in.py"), str(root)]
+    return prefix + (["adapters"] if filename == "t3_delivery.py" else [])
+
+
 CONFIG = "automatic.json"
 RECEIPTS = ".hive/receipts.sqlite3"
 RETENTION = 7 * 24 * 3600
@@ -28,6 +40,11 @@ def read_json(path, default=None):
 
 def write_json(path, value):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.parent.name == ".hive":
+        # Receipts and local paths should never show up in the selected project's Git status.
+        ignore = path.parent / ".gitignore"
+        if not ignore.exists():
+            ignore.write_text("*\n", encoding="utf-8")
     f = tempfile.NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", delete=False)
     tmp = Path(f.name)
     try:

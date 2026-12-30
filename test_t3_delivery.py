@@ -85,7 +85,8 @@ class ProjectHooks(unittest.TestCase):
         script = self.root / "t3_delivery.py"
         script.write_text("import sys,json\np=json.load(sys.stdin)\n"
                           "print(json.dumps({'context':p['session_id']}))", encoding="utf-8")
-        adapter.configure(self.root, "opencode", enable=True)
+        with patch.object(adapter, "script_args", return_value=[str(script)]):
+            adapter.configure(self.root, "opencode", enable=True)
         path = self.root / adapter.LOCATIONS["opencode"]
         code = path.read_text(encoding="utf-8") + """
 const hooks = await Hive({directory: process.cwd()});
