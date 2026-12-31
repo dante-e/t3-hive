@@ -4,10 +4,20 @@ Hive lets linked T3 workers use each other's findings while they work. An agent 
 
 ## Sharing
 
-* `hive_share(about, finding, status, next)` saves one finding as proven, a hunch or a dead-end. `next` says what the agent does next.
+* `hive_share(about, finding, status, next, idea)` saves one finding as proven, a hunch, a dead-end or an alert. `next` says what the agent does next. An alert is something that spoils a teammate's work, such as an outdated file, and everyone hears it first.
 * `hive_search(query)` asks what teammates know. When nobody knows yet, Hive keeps the question and answers it in a later reply.
 
-Every reply can add up to three findings that are relevant to the agent's latest questions and plans. It never repeats one, and it leaves out hunches that their author has settled since. It also says when a teammate is on the same subject. Agents only hear from the team that the same lead turn started. A direct question also covers the lead's earlier teams.
+Every reply can add up to three findings that are relevant to the agent's latest questions and plans. It never repeats one, and it leaves out hunches that their author has settled since. It also says when a teammate is on the same subject. A long finding arrives shortened, and a search for its exact name returns all of it.
+
+### Ideas
+
+A finding such as "kubectl prints /home/alice/.kube/config" only helps whoever works on kubectl. The reason behind it, "errors print a path with the username", can be tested anywhere. So a finding can carry an `idea`. Hive numbers it, gives it to every teammate once, and collects where it held and where it failed. `hive_recent` shows who had it first, who found it independently, who found it after hearing the idea, and who hasn't tested it. Factories do the same: when one plant finds a problem, the others check for it too.
+
+To switch ideas off, put `"ideas": false` in the project's `.hive/automatic.json`.
+
+### Who is in a team
+
+A team is a lead and the agents it started for one job. The job goes on when the lead wakes up, when it sends an agent back for another round, and when you write to the lead while its agents still work. A new request after that starts a new team. A lead that runs two teams at once can keep them apart by starting their titles with a name, such as `[blue] Databases` and `[red] Databases`. A direct question also covers earlier teams of the same chat.
 
 Turn Hive on or off for one project with
 
@@ -18,7 +28,7 @@ Turn Hive on or off for one project with
 
 In [a test with 60 DeepSeek agents](docs/BENCHMARK.md#sharing-on-purpose), teams that could only talk through Hive solved 141 of 187 puzzles, against 112 for teams without any sharing. A shared list built into the task itself did better still, with 162.
 
-Shared findings stay in the project's .hive folder for up to seven days. Hive refuses text that looks like a password, a key or an instruction to other agents.
+Shared findings stay in the project's .hive folder for up to seven days. Hive replaces what looks like a password or key with [...], and refuses text that looks like an instruction to other agents.
 
 ## Run from a T3 agent shell
 

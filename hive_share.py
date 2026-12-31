@@ -57,14 +57,21 @@ class Place:
     task: str
     messages: list
     own: list
-    earlier: tuple
+    squads: tuple       # The teams of a lead that runs several, for the lead only
+    earlier: tuple      # Teams of older turns of the same chat. They only answer a question.
     since: int = 0
     lead: str = ""
     with_ideas: bool = True
+    squad: str = ""
 
     @property
     def team(self):
         return len(self.names)
+
+    @property
+    def alone(self):
+        """Not in a named squad, so old messages of the whole chat may help."""
+        return not self.squad
 
     @property
     def ideas(self):
@@ -111,9 +118,10 @@ def locate(current, path, root):
                           "ORDER BY requested_at DESC LIMIT 32", family[0]).fetchall()
         return Place(family.key(path, target.project), digest(*family.me),
                      titles(db, family), prompt, messages, own,
-                     tuple(family.key(path, target.project, squad) for squad in family.squads) +
-                     tuple(digest(base, target.project, (family[0][0], r[0])) for r in runs),
-                     family.since, digest(*family[0]), hive_ideas.enabled(root))
+                     tuple(family.key(path, target.project, squad) for squad in family.squads),
+                     # A squad keeps to itself.
+                     () if family.squad else tuple(digest(base, target.project, (family[0][0], r[0])) for r in runs),
+                     family.since, digest(*family[0]), hive_ideas.enabled(root), family.squad)
 
 
 def prepare(db):
@@ -387,7 +395,7 @@ def look(query="", next="", limit=8, *, current=None, path=DB, root=None):
             remember(db, place, query)
         if next:
             remember(db, place, next, plan=True)
-        rows = [s for key in (place.key, *place.earlier) for s in shares(db, key) if s.source != place.me]
+        rows = [s for key in (place.key, *place.squads, *(place.earlier if query else ())) for s in shares(db, key) if s.source != place.me]
         unique = {}
         for s in rows:
             unique.setdefault((key_of(s.about), clean(s.finding).casefold()), s)
@@ -395,7 +403,7 @@ def look(query="", next="", limit=8, *, current=None, path=DB, root=None):
         found = best(query, rows + place.messages) if query else rows
         lines = pick(db, place, found, now, limit=limit, room=MAX_ANSWER, whole=key_of(query))
         unknown = missing(query, rows)[:12]
-        if query and not lines:
+        if query and not lines and place.alone:
             lines = history(query, current or caller(), path)
         room = min(MAX_REPLY, MAX_ANSWER - sum(tokens(row) for row in lines))
         board = hive_ideas.board(db, place, now) if place.ideas and not query else []

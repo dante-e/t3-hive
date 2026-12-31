@@ -83,6 +83,9 @@ class Rounds(Case):
         self.share("ann", "a_4", "on when colour is red", idea="colours decide")
         self.assertIn("colours decide", self.look("bob", "a_4"))
         text = self.share("cat", "a_1", "legs is 1", next="a_4") + self.look("cat", "a_4") + self.look("cat")
+        self.message("ann", "Reading the zebra manual shows stripes.")
+        self.assertNotIn("stripes", self.look("cat", "zebra manual"))
+        self.assertIn("stripes", self.look("bob", "zebra manual"))
         self.assertNotIn("colour", text)
         self.assertEqual([len(self.team(n)) for n in ("ann", "cat", "root")], [3, 2, 1])
         self.assertIn("colour is red", self.look("root", "a_4"))  # The lead can ask both.

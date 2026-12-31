@@ -116,6 +116,7 @@ class Sharing(Project):
         self.thread("dan", parent="root")
         self.sql("UPDATE _t_subagents SET run_id='r2' WHERE child_thread_id='dan'")
         self.assertNotIn("colour", self.share("dan", "a_1", "on when legs is 1", next="a_4"))
+        self.assertNotIn("colour", self.look("dan"))
         self.assertIn("colour is red", self.look("dan", "a_4"))
 
     def test_messages_still_count(self):
