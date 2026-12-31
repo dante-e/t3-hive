@@ -1,4 +1,6 @@
-# Using Hive from different T3 providers
+# Automatic delivery
+
+[Project overview](../README.md) · [User guide](guide.md) · [Development](development.md)
 
 Ask T3 for a task with linked workers. When one worker posts a finding in a progress message, Hive can pass a short excerpt to another worker on its next supported opportunity. You don't have to mention Hive in the task. There is no messaging bot, extra application or scheduled job. Independent tabs aren't members of a swarm.
 
@@ -7,7 +9,7 @@ T3 supplies the thread relationships and evidence. The host decides when it acce
 | Agent in T3 | When a finding can arrive | Windows checks |
 | --- | --- | --- |
 | Codex | At fresh MCP startup. Optional reviewed Codex project hooks also cover prompt, post-tool and stop events. | A live worker returned a fresh MCP marker. A real peer finding is untested. Project hooks weren't active here. |
-| Claude Code | UserPromptSubmit, PostToolUse and optionally Stop. MCP startup is also supported by this client. | Live Sonnet workers received real findings through UserPromptSubmit in 4 of 4 trials and used them in 3. One used a finding from MCP startup. See [the benchmark](BENCHMARK.md). |
+| Claude Code | UserPromptSubmit, PostToolUse and optionally Stop. MCP startup is also supported by this client. | Live Sonnet workers received real findings through UserPromptSubmit in 4 of 4 trials and used them in 3. One used a finding from MCP startup. See [the benchmark](test-results.md). |
 | Antigravity CLI / ACP | PreInvocation before model requests and optionally Stop | One Gemini worker used a real finding from a Claude worker. In the probe, Gemini returned the native marker. The MCP server started, but the worker didn't report its MCP marker. |
 | OpenCode 1.x | Optional experimental chat system transform before model requests | JavaScript bridge exercised locally with Node and a fixture. No live-provider claim. |
 | Other T3 providers | The project MCP server can supply startup context where the host starts the server per thread and exposes its instructions. | Check with a probe. Some providers defer startup, cache or suppress instructions, or lack MCP support. |
@@ -18,7 +20,7 @@ If a delivered excerpt is too short, the recipient can use the full bracketed ci
 
 ## Setup in a fresh checkout
 
-Use the Hive folder as a T3 project root. Start with the Python environment and project-scoped Hive MCP registration in [the README](../README.md). Install on each machine locally. Keep the checkout path stable. On Windows use the virtual environment's Python.
+Use the Hive folder as a T3 project root. Create the Python environment as in [the README](../README.md#add-hive-to-a-project). Then add a project MCP server named `hive` in T3, with the venv Python as its command and two arguments, the absolute path to `hive.py` and `serve`. Install on each machine locally. Keep the checkout path stable. On Windows use the virtual environment's Python.
 
 ```powershell
 .\.venv\Scripts\python.exe hive.py auto install --via mcp
@@ -38,7 +40,7 @@ The first command activates automatic delivery for the project, including MCP st
 
 For OpenCode 1.x only, run `python t3_delivery.py install opencode` using the same virtual environment. This creates a local plugin for the experimental `experimental.chat.system.transform` API. OpenCode 2 uses a different plugin API. No global plugin or npm installation is required by Hive.
 
-Review generated project commands before trusting them. Restart the provider session in T3 after configuration. On T3 versions with lazy MCP startup, choose **Start with every session** for the project's Hive server in Settings → Tools when relying on startup delivery. A configured hook in the doctor report means its definition exists. Run [a marker check](PROBES.md) to verify model visibility. Probe mode never looks up peer content. Only test one recipient at a time, since the next probe replaces the previous probe record.
+Review generated project commands before trusting them. Restart the provider session in T3 after configuration. On T3 versions with lazy MCP startup, choose **Start with every session** for the project's Hive server in Settings → Tools when relying on startup delivery. A configured hook in the doctor report means its definition exists. Run [a marker check](probes.md) to verify model visibility. Probe mode never looks up peer content. Only test one recipient at a time, since the next probe replaces the previous probe record.
 
 ## Use this checkout for another project
 

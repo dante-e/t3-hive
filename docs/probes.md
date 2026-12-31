@@ -1,4 +1,6 @@
-# Automatic delivery probes
+# Marker checks
+
+[Project overview](../README.md) · [User guide](guide.md) · [Development](development.md)
 
 A probe is a measurement, never a trust grant. Use a checkout registered as the T3 project root. The project MCP registration must already run this checkout's `hive.py serve` in a fresh process per thread. To test hooks alone, choose `hooks` instead of `mcp`. Replace `python` with `python3` on macOS.
 
@@ -18,7 +20,7 @@ Start a **fresh T3-managed agent** in the same project, with only this task.
 
 Run `python hive.py auto doctor` again. Compare the answer with the **new** record for that transport. Check the time, hashed recipient and absence of tool calls. Each invocation generates a fresh 80-bit random suffix. A record alone proves only execution. A reply matching the new value, which never appeared in the task, demonstrates visibility. The small per-event files hold the last invocation only. Run one trial at a time. An unresolved hook probe can report transport visibility without establishing T3 identity. It never reads peer messages. Stop probes only record an invocation and never continue a turn.
 
-Run `python hive.py auto disable` to switch off automatic delivery and remove Hive's unchanged Codex groups. Restart existing sessions to discard cached context. Reinstall without `--probe` to use real findings. Provider-specific setup and removal are covered in [the T3 adapter guide](T3.md).
+Run `python hive.py auto disable` to switch off automatic delivery and remove Hive's unchanged Codex groups. Restart existing sessions to discard cached context. Reinstall without `--probe` to use real findings. Provider-specific setup and removal are covered in [the T3 adapter guide](automatic-delivery.md).
 
 ## What happened on Windows on 2026-12-30
 

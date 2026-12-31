@@ -1,4 +1,6 @@
-# Optional offline semantic matching
+# Semantic matching
+
+[Project overview](../README.md) · [User guide](guide.md) · [Development](development.md)
 
 Automatic delivery uses only Python's standard library by default. The ranker favors exact ticket numbers, file names, identifiers and uncommon shared terms. It takes a short passage near a matching entity and rejects mismatched numeric tickets before scoring. A second shared correlation ID can link tickets. Stop uses a stricter threshold. Repeated word sets, substantially overlapping observations, diagnostic markers and common instruction imitations are suppressed. None of these heuristics can prove a peer's statement true.
 
