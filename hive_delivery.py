@@ -5,6 +5,7 @@ import re
 import time
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 import sqlite3
 
@@ -15,6 +16,7 @@ from hive_state import CONFIG, PROJECT as ROOT, RETENTION, digest, local, read_j
 ACTIVE = ("preparing", "starting", "running", "waiting")
 MAX_THREADS = 128
 MAX_CANDIDATES = 192
+MAX_RUNS = 64
 MAX_FINDINGS = 3
 MAX_UPDATE = 250
 MAX_TURN = 1500
@@ -74,71 +76,168 @@ def recipient(db, root, current=None, session_id=None):
     return Recipient(project, current, run)
 
 
-# Unlike passive history search, every edge must belong to a particular parent run.
-# Later interactive turns in a child tab are not part of that original delegation.
+OK = "('starting','preparing','running','waiting','completed')"
+# Unlike passive history search, every edge must belong to a particular run of the lead.
 EDGES = f"""
-    SELECT s.thread_id, s.run_id, s.child_thread_id, cr.run_id
+    SELECT s.subagent_id, s.thread_id, s.run_id, s.child_thread_id, s.started_at
     FROM {PREFIX}subagents s
     JOIN {PREFIX}threads p ON p.thread_id=s.thread_id
     JOIN {PREFIX}runs pr ON pr.thread_id=p.thread_id AND pr.run_id=s.run_id
     JOIN {PREFIX}threads c ON c.thread_id=s.child_thread_id
-    JOIN {PREFIX}runs cr ON cr.thread_id=c.thread_id AND cr.ordinal=1
     WHERE p.project_id=? AND c.project_id=p.project_id
       AND p.archived_at IS NULL AND p.deleted_at IS NULL
       AND c.archived_at IS NULL AND c.deleted_at IS NULL
-      AND s.origin='app_owned' AND s.status IN ('starting','preparing','running','waiting','completed')
-      AND cr.status IN ('starting','preparing','running','waiting','completed')
-      AND cr.requested_at>=s.started_at
+      AND s.origin='app_owned' AND s.status IN {OK} AND pr.status IN {OK}
       AND json_extract(c.payload_json,'$.lineage.parentThreadId')=p.thread_id
       AND json_extract(c.payload_json,'$.lineage.relationshipToParent')='subagent'
 """
 
 
+class Team(list):
+    """Members as (thread, first run of the job), the lead first. An agent keeps this identity for the whole job."""
+    def __init__(self, members, me, runs, since=0, squad="", squads=()):
+        super().__init__(members)
+        self.me = me        # The caller
+        self.runs = runs    # Every run of each member that belongs to the job
+        self.since = since  # When the caller's current run started. Budgets count from here.
+        self.squad = squad  # "blue" for an agent whose title starts with [blue]
+        self.squads = squads
+
+    def key(self, path, project, squad=None):
+        """What the team's records are filed under."""
+        squad = self.squad if squad is None else squad
+        return digest(str(Path(path).resolve()), project, self[0], *([squad] if squad else []))
+
+
+def epoch(value):
+    """T3 stores ISO times in UTC."""
+    if isinstance(value, str):
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    return value or 0
+
+
+class Jobs:
+    """Which runs of a thread belong together.
+
+    A lead that ends its turn wakes up in a new run, and an agent that is sent back gets a new run.
+    Neither starts a new job. A message that the user typed does, unless the lead's agents are still
+    working at that moment or the lead sends one of them back.
+    """
+    def __init__(self, db):
+        self.db, self.known = db, {}
+
+    def runs(self, thread):
+        if thread in self.known:
+            return self.known[thread]
+        rows = self.db.execute(f"""
+            SELECT r.run_id, r.requested_at, r.status, json_extract(r.payload_json,'$.delegatedTaskId') AS task,
+              (SELECT json_extract(m.payload_json,'$.createdBy') FROM {PREFIX}messages m
+               WHERE m.message_id=json_extract(r.payload_json,'$.userMessageId') AND m.thread_id=r.thread_id) AS author
+            FROM {PREFIX}runs r WHERE r.thread_id=? ORDER BY r.ordinal""", (thread,)).fetchall()
+        started = {}
+        for run, child, done in self.db.execute(f"""SELECT run_id, child_thread_id, completed_at
+                FROM {PREFIX}subagents WHERE thread_id=? AND origin='app_owned'""", (thread,)):
+            started.setdefault(run, []).append((child, done))
+        jobs, agents = [], []
+        for row in rows:
+            mine = started.get(row["run_id"], [])
+            busy = any(done is None or row["requested_at"] is None or done >= row["requested_at"] for _, done in agents)
+            again = {child for child, _ in mine} & {child for child, _ in agents}
+            if not jobs or not (row["author"] == "agent" or busy or again):
+                jobs.append([])
+                agents = []
+            jobs[-1].append(row)
+            agents += mine
+        self.known[thread] = jobs
+        return jobs
+
+    def find(self, thread, run):
+        """The job that a run belongs to."""
+        return next((job for job in self.runs(thread) if any(r["run_id"] == run for r in job)), None)
+
+    def started_by(self, edge):
+        """The job in the agent's own thread that this delegation started."""
+        jobs = self.runs(edge["child_thread_id"])
+        rows = [(job, r) for job in jobs for r in job]
+        hits = [(job, r) for job, r in rows if r["task"] == edge["subagent_id"]] or [
+            (job, r) for job, r in rows if r["task"] is None and r["requested_at"] >= edge["started_at"]][:1]
+        return next((job for job, r in hits if r["status"] in OK), None)
+
+
+SQUAD = re.compile(r"\s*\[([^\[\]]{1,40})\]")
+
+
+def squad_of(db, thread):
+    """A lead can keep two teams apart by starting their titles with [blue] and [red]."""
+    row = db.execute(f"SELECT json_extract(payload_json,'$.title') FROM {PREFIX}threads WHERE thread_id=?",
+                     (thread,)).fetchone()
+    named = SQUAD.match(row[0]) if row and isinstance(row[0], str) else None
+    return " ".join(named[1].casefold().split()) if named else ""
+
+
 def swarm(db, target):
-    """Find the first ancestor and its bounded, run-specific delegation tree.
+    """Find the first ancestor and the bounded delegation tree of the same job.
 
     A lead often starts its workers and ends its turn, so a finished parent run still links
     the workers that it started. The caller itself always has to be running.
     """
-    node = target.thread, target.run
+    jobs = Jobs(db)
+    runs = {}
+
+    def member(thread, job):
+        node = thread, job[0]["run_id"]
+        runs[node] = [r["run_id"] for r in job]
+        return node
+
+    mine = jobs.find(target.thread, target.run)
+    if not mine:
+        raise ValueError("No unique active T3 run")
+    node = me = member(target.thread, mine)
     lineage = []
     while True:
         if node in lineage or len(lineage) >= MAX_THREADS:
             raise ValueError("Invalid delegation ancestry")
         lineage.append(node)
-        parents = db.execute(EDGES + """
-            AND s.child_thread_id=? AND cr.run_id=?
-            AND pr.status IN ('starting','preparing','running','waiting','completed') LIMIT 2""",
-                             (target.project, *node)).fetchall()
+        parents = set()
+        for edge in db.execute(EDGES + " AND s.child_thread_id=?", (target.project, node[0])).fetchall():
+            job = jobs.started_by(edge)
+            lead = job and job[0]["run_id"] == node[1] and jobs.find(edge["thread_id"], edge["run_id"])
+            if lead:
+                parents.add(member(edge["thread_id"], lead))
         if not parents:
             break
         if len(parents) != 1:
             raise ValueError("Ambiguous delegation ancestry")
-        node = tuple(parents[0][:2])
+        node = parents.pop()
 
-    # Always keep this worker's path to the root. Expand a generation per
-    # query, rather than scanning the whole edge table again for every peer.
+    # Always keep this worker's path to the root, then expand one generation at a time.
     family = list(reversed(lineage))
-    seen = set(family)
+    squads = {family[0]: ""}
+    for lead, node in zip(family, family[1:]):
+        squads[node] = squad_of(db, node[0]) or squads[lead]
     frontier = family[:]
     while frontier and len(family) < MAX_THREADS:
-        cells = ",".join("(?,?)" for _ in frontier)
-        values = [part for parent in frontier for part in parent]
-        children = db.execute(EDGES + f"""
+        cells = ",".join("(?,?)" for lead in frontier for _ in runs[lead])
+        values = [part for lead in frontier for run in runs[lead] for part in (lead[0], run)]
+        edges = db.execute(EDGES + f"""
             AND (s.thread_id,s.run_id) IN (VALUES {cells})
-            AND pr.status IN ('starting','preparing','running','waiting','completed')
             ORDER BY s.started_at DESC, s.child_thread_id LIMIT ?""",
-                              (target.project, *values, MAX_THREADS))
+                           (target.project, *values, 4 * MAX_THREADS)).fetchall()
         frontier = []
-        for child in children:
-            key = tuple(child[2:])
-            if key not in seen:
-                seen.add(key)
+        for edge in edges:
+            job = jobs.started_by(edge)
+            key = job and member(edge["child_thread_id"], job)
+            if key and key not in family:
                 family.append(key)
                 frontier.append(key)
+                owner = jobs.find(edge["thread_id"], edge["run_id"])[0]["run_id"]
+                squads[key] = squad_of(db, key[0]) or squads[edge["thread_id"], owner]
             if len(family) >= MAX_THREADS:
                 break
-    return family
+    now = next(r["requested_at"] for r in mine if r["run_id"] == target.run)
+    mine, everyone = squads[me], sorted({s for s in squads.values() if s})
+    family = [m for m in family if m in lineage or squads[m] == mine]
+    return Team(family, me, runs, int(epoch(now)), mine, everyone if me == family[0] else ())
 
 
 def task(db, target):
@@ -169,13 +268,14 @@ def evidence(db, family, target, since=None, query=""):
     rows = []
     own = []
     for tid, run in family:
+        turns = family.runs[tid, run][-MAX_RUNS:]
         for mid, ts, body in db.execute(f"""
             SELECT message_id,updated_at,substr(json_extract(payload_json,'$.text'),1,4096)
             FROM {PREFIX}messages
-            WHERE thread_id=? AND run_id=? AND role='assistant' AND streaming=0
+            WHERE thread_id=? AND run_id IN ({",".join("?" * len(turns))}) AND role='assistant' AND streaming=0
               AND json_valid(payload_json)
               AND json_extract(payload_json,'$.senderThreadId') IS NULL
-            ORDER BY created_at DESC, message_id DESC LIMIT 12""", (tid, run)):
+            ORDER BY created_at DESC, message_id DESC LIMIT 12""", (tid, *turns)):
             if not isinstance(body, str) or not body.strip() or not mid or ts is None:
                 continue
             if tid == target.thread:
@@ -249,7 +349,7 @@ def render(header, finding, value, remaining, max_chars):
     return best
 
 
-def reserve(root, swarm_key, target_key, event, ranked, own):
+def reserve(root, swarm_key, target_key, event, ranked, own, since=0):
     if not ranked:
         return ""
     with transaction(root) as db:
@@ -258,11 +358,11 @@ def reserve(root, swarm_key, target_key, event, ranked, own):
         history = {}
         seen = set()
         remaining = MAX_TURN
-        for tid, msg, words, cost, kind in db.execute(
-                "SELECT target,message,fingerprint,cost,event FROM receipts WHERE swarm=?", (swarm_key,)):
+        for tid, msg, words, cost, kind, created in db.execute(
+                "SELECT target,message,fingerprint,cost,event,created FROM receipts WHERE swarm=?", (swarm_key,)):
             history.setdefault(tid, []).append(set(words.split()))
-            if tid == target_key and kind in ("tool", "asked"):
-                seen.add(msg)  # Hive's own tools have a separate budget.
+            if tid == target_key and (kind in ("tool", "asked") or created < since):
+                seen.add(msg)  # Hive's own tools and earlier rounds have a separate budget.
             elif tid == target_key:
                 if event == kind == "Stop":
                     return ""
@@ -339,16 +439,17 @@ def deliver(*, current=None, query="", event="startup", path=DB, root=ROOT, sess
             since = task_row["requested_at"] if event == "Stop" else None
             rows, own = evidence(db, family, target, since, task_row["prompt"])
         prompt = task_row["prompt"]
-        swarm_key = digest(str(Path(path).resolve()), target.project, family[0])
+        swarm_key = family.key(path, target.project)
+        me = digest(*family.me)
         if config.get("share", True):
             from hive_share import shared_evidence
-            shared, asked = shared_evidence(root, swarm_key, digest(target.thread, target.run))
+            shared, asked = shared_evidence(root, swarm_key, me)
             rows += [Finding(s.source, s.message, "", f"({s.status}) {s.text}", True) for s in shared]
             prompt = asked or prompt
         if query and query != prompt:
             prompt += " " + query[:2048]
         ranked = rank(prompt, rows, stopping=event == "Stop", semantic=config.get("semantic"))
-        return reserve(root, swarm_key, digest(target.thread, target.run), event, ranked, own)
+        return reserve(root, swarm_key, me, event, ranked, own, family.since)
     except Exception:
         # No unscoped fallback, raw error output or change to normal tool/turn processing.
         return ""
