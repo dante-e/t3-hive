@@ -36,7 +36,7 @@ Each shipment needs two random six-digit hex codes. Two separate T3 child agents
 | Setting | Value |
 | --- | --- |
 | Sensors and controlled readers | Claude Sonnet 5.6, effort `medium`, through T3's Claude provider, Claude Code 2.1.358 |
-| Implementation | Commit `d26156a`, lexical ranking, no embeddings |
+| Implementation | Commit `977976b`, lexical ranking, no embeddings |
 | Order | Rotated by round. One reader at a time. Delivery enabled only for automatic readers. |
 | Control | Told to use only visible evidence and no tools. Delivery off. |
 | Passive | Told to call `hive_search` once with the shipment ID. Delivery off. |
