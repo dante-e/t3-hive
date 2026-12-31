@@ -112,6 +112,8 @@ def locate(current, path, root):
         row = task(db, target)
         prompt = row["prompt"] if row and row["prompt"] else ""
         messages, own = evidence(db, family, target, query=prompt)
+        if family.squad:  # What a lead tells the user about its squads is not for one of them.
+            messages = [m for m in messages if m.source != digest(*family[0])]
         base = str(Path(path).resolve())
         # Other turns of the same lead chat, for questions only. They are never pushed.
         runs = db.execute(f"SELECT run_id FROM {PREFIX}runs WHERE thread_id=? AND run_id<>? "

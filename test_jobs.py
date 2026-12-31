@@ -84,6 +84,8 @@ class Rounds(Case):
         self.assertIn("colours decide", self.look("bob", "a_4"))
         text = self.share("cat", "a_1", "legs is 1", next="a_4") + self.look("cat", "a_4") + self.look("cat")
         self.message("ann", "Reading the zebra manual shows stripes.")
+        self.message("root", "The zebra manual says red and blue compete.")
+        self.assertNotIn("compete", self.look("cat", "zebra manual"))
         self.assertNotIn("stripes", self.look("cat", "zebra manual"))
         self.assertIn("stripes", self.look("bob", "zebra manual"))
         self.assertNotIn("colour", text)
