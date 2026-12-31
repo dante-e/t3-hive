@@ -91,3 +91,21 @@ This spends model usage. Four rounds need 25 sensors and 13 readers. Work inside
 5. Before the turn ends, save the output of `python benchmark.py score`. Check `configurations`, `invalid` and `delivery_as_planned` before reading the answers.
 
 For Claude children, the scorer reads the child's local Claude Code log for tool calls and usage across all requests. T3 keeps only the last request's usage, which hides most of a passive reader's cost. That log format is internal and may change.
+
+## Sharing on purpose
+
+30 December 2026. Teams of five agents (DeepSeek V4.1 Flash in OpenCode) took apart small neural networks, 61 to 63 neurons each. Every agent had 85 questions to spend. A lab checked each explanation. Twelve teams worked on three networks, one team per setup and network. The order of the setups changed per network.
+
+| Setup | Network 1 | Network 2 | Network 3 | Total of 187 |
+| --- | --- | --- | --- | --- |
+| No sharing | 42 | 37 | 33 | 112 |
+| Only Hive's `hive_share` and `hive_search` | 47 | 45 | 49 | 141 |
+| Same, told to check only what they use | 49 | 48 | 43 | 140 |
+| Shared list of solved neurons in the lab | 50 | 52 | 60 | 162 |
+| That list, plus delivery of relevant findings | 52 | 59 | 53 | 164 |
+
+* The Hive teams spent 171 of their 1,271 questions on checking teammates' answers. The shared list needs no such checks. Without them, Hive teams paid 7.8 questions per new neuron, the list teams 7.9 and the teams without sharing 10.6.
+* Agents used a teammate's finding 154 times in the first Hive round. Half of the uses came within about a minute, the fastest within 5 seconds. Delivered text cost about 5,000 estimated tokens a team.
+* Telling agents to check only what they use did not lower the share of unused checks (33% before, 34% after).
+* Delivery on top of a shared list made no clear difference.
+* The agents were told to use Hive in their task. This does not show that agents use it unprompted. There is one team per setup and network, so differences of a few neurons mean nothing.

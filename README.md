@@ -14,7 +14,9 @@ Turn Hive on or off for one project with
     python hive_in.py ABSOLUTE_PROJECT_FOLDER on
     python hive_in.py ABSOLUTE_PROJECT_FOLDER off
 
-"on" prints the MCP server entry to register in T3 for that project. An agent can do that for you. For OpenCode agents also run "python hive_in.py ABSOLUTE_PROJECT_FOLDER adapters install opencode --tools-only". OpenCode does not tell Hive which agent is calling, so a small plugin does.
+"on" prints the MCP server entry to register in T3 for that project. An agent can do that for you. If you use OpenCode, "on" also adds a small plugin to the project's .opencode folder, because OpenCode does not tell Hive which agent is calling.
+
+In [a test with 60 DeepSeek agents](docs/BENCHMARK.md#sharing-on-purpose), teams that could only talk through Hive solved 141 of 187 puzzles, against 112 for teams without any sharing. A shared list built into the task itself did better still, with 162.
 
 Shared findings stay in the project's .hive folder for up to seven days. Hive refuses text that looks like a password, a key or an instruction to other agents.
 

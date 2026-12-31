@@ -14,6 +14,8 @@ async def main():
     async with stdio_client(params) as streams, ClientSession(*streams) as client:
         await client.initialize()
         for tool in (await client.list_tools()).tools:
+            if tool.name == "hive_share":
+                continue  # It would tell real teammates something.
             result = await client.call_tool(tool.name, {"query":"Flopwire", "include_self":True}
                                             if tool.name == "hive_search" else {})
             assert not result.isError, result.content

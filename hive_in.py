@@ -34,6 +34,12 @@ def switch(root, on):
     if on:
         if config.get("via") not in ("mcp", "hooks", "both"):
             configure(root, "mcp")
+        if (Path.home() / ".config/opencode").is_dir() and not local(root, ".hive/opencode.json").exists():
+            import t3_delivery
+            try:  # OpenCode does not say which agent calls a tool. A small plugin does.
+                t3_delivery.configure(root, "opencode", enable=True, push=False)
+            except ValueError as exc:
+                print(f"OpenCode agents cannot use Hive here yet: {exc}", file=sys.stderr)
         entry = {"command": sys.executable, "args": [str(hive_state.SOURCE / "hive_in.py"), str(root), "serve"]}
         print(f"Hive is on for {root}\nRegister this stdio MCP server named hive for the T3 project, if it is not there yet:")
         print(json.dumps(entry, indent=2))

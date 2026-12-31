@@ -180,6 +180,10 @@ class Sharing(Project):
         self.share("ann", "a_4", "on when colour is red")
         purge(self.root, all_rows=True)
         self.assertNotIn("colour", self.look("bob", "a_4"))
+        home = patch.dict(os.environ, USERPROFILE=str(self.root / "home"), HOME=str(self.root / "home"))
+        home.start()
+        self.addCleanup(home.stop)
+        (self.root / "home/.config/opencode").mkdir(parents=True)
         launcher = [sys.executable, str(SOURCE / "hive_in.py"), str(self.root)]
         subprocess.run([*launcher, "off"], check=True, capture_output=True)
         with self.assertRaisesRegex(ValueError, "off for this project"):
@@ -188,6 +192,7 @@ class Sharing(Project):
         done = subprocess.run([*launcher, "on"], check=True, capture_output=True, encoding="utf-8")
         self.assertEqual(json.loads(done.stdout[done.stdout.index("{"):])["args"][-1], "serve")
         self.assertEqual(read_json(self.root / ".hive/automatic.json")["via"], "mcp")
+        self.assertIn("hive_session", (self.root / ".opencode/plugins/hive.js").read_text(encoding="utf-8"))
         self.assertIn("Nothing", self.look("bob", "a_4"))
 
 
