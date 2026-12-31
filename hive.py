@@ -271,7 +271,7 @@ def serve():
         def plain(about: str, finding: str, status: Literal["proven", "hunch", "dead-end", "alert"],
                   next: str = "") -> str:
             return guarded(share, about, finding, status, next)
-        app.tool(name="hive_share", description=hive_share.__doc__[:hive_share.__doc__.index("        idea:")])(plain)
+        app.tool(name="hive_share", description=hive_share.__doc__.split("idea:")[0].rstrip())(plain)
 
     @app.tool()
     def hive_search(query: str, next: str = "", limit: int = 8) -> str:

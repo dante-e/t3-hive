@@ -82,6 +82,29 @@ class OtherProject(Project):
                               capture_output=True, encoding="utf-8", timeout=30)
         self.assertIn("Shared as proven", done.stdout, done.stderr)
 
+    def test_server_starts_with_ideas_on_and_off(self):
+        try:
+            import asyncio
+            from mcp import ClientSession, StdioServerParameters
+            from mcp.client.stdio import stdio_client
+        except ImportError:
+            self.skipTest("The mcp package is not installed")
+
+        async def shape():
+            server = StdioServerParameters(command=sys.executable, args=[str(LAUNCHER), str(self.root), "serve"],
+                                           env=self.env("reader"))
+            async with stdio_client(server) as streams, ClientSession(*streams) as client:
+                await client.initialize()
+                return next(t for t in (await client.list_tools()).tools if t.name == "hive_share")
+        for ideas in (True, False):
+            with self.subTest(ideas=ideas):
+                (self.root / ".hive").mkdir(exist_ok=True)
+                (self.root / ".hive/automatic.json").write_text(json.dumps({"ideas": ideas}))
+                tool = asyncio.run(shape())
+                self.assertEqual("idea" in tool.inputSchema["properties"], ideas)
+                self.assertEqual("idea:" in tool.description, ideas)
+                self.assertIn("next:", tool.description)
+
     def install(self, project=None):
         for args in (("auto", "install", "--via", "mcp"), ("adapters", "install", "claude", "antigravity")):
             done = self.run_hive(*args, project=project)
