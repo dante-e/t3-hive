@@ -11,15 +11,18 @@ import time
 from types import SimpleNamespace
 
 from hive import DB, PREFIX, caller, collect
-from hive_delivery import MAX_CANDIDATES, evidence, recipient, snapshot, swarm, task, tokens
+from hive_delivery import ACTIVE, MAX_CANDIDATES, evidence, recipient, snapshot, swarm, task, tokens
 from hive_rank import DANGEROUS, SENSITIVE, clean, features, rank
+import hive_claims
 import hive_ideas
 from hive_state import CONFIG, PROJECT, RETENTION, digest, local, read_json, state_path, transaction
 
 STATUSES = ("proven", "hunch", "dead-end", "alert")
 KEEP = ("dead-end", "alert")  # These matter even when the subject seems settled.
-MAX_ABOUT, MAX_FINDING = 80, 2000
+MAX_ABOUT, MAX_FINDING, MAX_CODE = 80, 2000, 4000
 MAX_LINE = 400      # Longer findings arrive shortened. A search for the exact name returns all of it.
+MAX_LINE_CODE = 160 # Code on one line is only good for knowing what it is.
+MENTION = 150       # Room for saying that more of what an agent asked for is there
 MAX_NEW = 3         # Unrequested findings in one reply, besides answers to earlier questions
 MAX_LATE = 6        # ... and together with those answers
 MAX_FOUND = 12
@@ -45,9 +48,14 @@ class Shared:
     name: str = ""
 
     @property
-    def text(self):
+    def whole(self):
+        """With its line breaks, for code."""
         named = self.finding.casefold().startswith(self.about.casefold())
-        return self.finding if named else f"{self.about}: {self.finding}"
+        return self.finding if named else f"{self.about}:{chr(10) if chr(10) in self.finding else ' '}{self.finding}"
+
+    @property
+    def text(self):
+        return clean(self.whole)
 
 
 @dataclass(frozen=True)
@@ -65,6 +73,8 @@ class Place:
     lead: str = ""
     with_ideas: bool = True
     squad: str = ""
+    claims: bool = True
+    gone: tuple = ()    # Teammates that have stopped
 
     @property
     def team(self):
@@ -120,12 +130,16 @@ def locate(current, path, root):
         # Other turns of the same lead chat, for questions only. They are never pushed.
         runs = db.execute(f"SELECT run_id FROM {PREFIX}runs WHERE thread_id=? AND run_id<>? "
                           "ORDER BY requested_at DESC LIMIT 32", family[0]).fetchall()
+        live = {row[0] for row in db.execute(f"SELECT run_id FROM {PREFIX}runs WHERE completed_at IS NULL AND status IN "
+                                             f"({','.join('?' * len(ACTIVE))})", ACTIVE)}
+        gone = tuple(digest(*m) for m in family[1:] if m != family.me and not live & set(family.runs[m]))
         return Place(family.key(path, target.project), digest(*family.me),
                      titles(db, family), prompt, messages, own,
                      tuple(family.key(path, target.project, squad) for squad in family.squads),
                      # A squad keeps to itself.
                      () if family.squad else tuple(digest(base, target.project, (family[0][0], r[0])) for r in runs),
-                     family.since, digest(*family[0]), hive_ideas.enabled(root), family.squad)
+                     family.since, digest(*family[0]), hive_ideas.enabled(root), family.squad,
+                     hive_claims.enabled(root) and len(family) > 1, gone)
 
 
 def prepare(db):
@@ -134,7 +148,8 @@ def prepare(db):
     db.execute("CREATE TABLE IF NOT EXISTS asks(swarm TEXT, source TEXT, text TEXT, plan INTEGER, created REAL)")
     db.execute("CREATE INDEX IF NOT EXISTS asks_source ON asks(swarm, source)")
     hive_ideas.prepare(db)
-    for table in ("shares", "asks", "ideas", "trials"):
+    hive_claims.prepare(db)
+    for table in ("shares", "asks", "ideas", "trials", "claims", "waits", "tries"):
         db.execute(f"DELETE FROM {table} WHERE created < ?", (time.time() - RETENTION,))
 
 
@@ -239,9 +254,8 @@ def shorten(text):
 
 def quote(text):
     """A teammate's words always stay inside a JSON string that cannot open a tag."""
-    quoted = json.dumps(text, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
-    # Comparison signs are common in findings and harmless on their own.
-    return re.sub(r"\\u003([ce])(?=[\s=\d])", lambda m: "<" if m[1] == "c" else ">", quoted)
+    # Only what could start a tag. Comparisons and shifts are common in code.
+    return re.sub(r"<(?=[^\s=\d<(-]|$)", r"\\u003c", json.dumps(text, ensure_ascii=False))
 
 
 SECRET = re.compile(
@@ -250,30 +264,53 @@ SECRET = re.compile(
 TAG = re.compile(r"<\s*(/?\s*(?:system|developer|assistant|user|tools?|instructions?))\b([^<>]*)>", re.I)
 
 
-def tidy(text):
+def clean_code(text):
+    """Keep line breaks and indentation, so that a teammate on another computer can copy a piece of code."""
+    lines = ["".join(c for c in row.expandtabs(4) if c.isprintable()).rstrip() for row in text.strip("\r\n").splitlines()]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip("\n")
+
+
+def tidy(text, code=False):
     """Leave out what looks like a password or key, and write placeholders such as <user> as [user]."""
-    text = TAG.sub(r"[\1\2]", clean(text))
+    return redact(clean_code(text) if code and len(text.strip().splitlines()) > 1 else clean(text))
+
+
+def redact(text):
+    text = TAG.sub(r"[\1\2]", text)
     hidden = SECRET.sub(lambda m: (m[1] or "") + "[...]", text)
     return hidden, hidden != text
+
+
+def more_lines(row):
+    return f" ({len(row.finding.splitlines())} lines; hive_search with its exact name gets them)" if "\n" in row.finding else ""
 
 
 def line(place, row, now, whole=False):
     """One finding, with who found it and how sure they are."""
     who = place.names.get(row.source, getattr(row, "name", "teammate"))
     if isinstance(row, Shared):
-        label, text = f"{row.status}, {who}, {age(now - row.updated)} ago", row.text
+        label, text = f"{row.status}, {who}, {age(now - row.updated)} ago", row.whole if whole else row.text
+        if not whole and "\n" in row.finding:
+            short = cut(text, MAX_LINE_CODE)
+            return f"- {label}: {quote(short + (' ...' if short != text else ''))}{more_lines(row)}"
     else:
         label, text = f"message, {who}", clean(row.text)
     return f"- {label}: {quote(text if whole else shorten(text))}"
 
 
-def pick(db, place, rows, now, *, limit, room=MAX_REPLY, spare=None, whole=""):
+def pick(db, place, rows, now, *, limit, room=MAX_REPLY, spare=None, whole=()):
     """Take what fits, and record it so that this agent never gets it twice."""
     lines, used = [], 0
     for row in rows:
-        text = line(place, row, now, bool(whole) and key_of(getattr(row, "about", "")) == whole)
+        named = key_of(getattr(row, "about", "")) in whole
+        text = line(place, row, now, named)
         cost = tokens(text)
-        if used + cost > room or (spare is not None and used + cost > spare):
+        if named and lines and used + cost > room:  # Asked for by name, so at least say that it is there.
+            text = line(place, row, now)
+            cost = tokens(text)
+        if named and not lines and cost > room:  # One long answer always arrives.
+            room = cost
+        if used + cost > room + (named and MENTION) or (spare is not None and used + cost > spare):
             continue
         db.execute("INSERT OR IGNORE INTO receipts VALUES(?,?,?,?,?,?,?)",
                    (place.key, place.me, row.message, "", cost, "tool" if spare is not None else "asked", int(now)))
@@ -324,14 +361,14 @@ def update(db, place, now, room=MAX_REPLY):
     lines = pick(db, place, late + other, now, limit=max(MAX_NEW - len(ideas), len(late)), room=room, spare=MAX_RUN - spent)
     plan = next((a[0] for a in asks if a[1]), "")
     busy = []
-    if plan:
+    if plan and not (place.claims and hive_claims.names_in(plan)):  # Claims say it better.
         wanted = features(plan)
         for source, text in db.execute(
                 "SELECT source,text FROM asks WHERE swarm=? AND source<>? AND plan=1 AND created>? ORDER BY created",
                 (place.key, place.me, now - BUSY)):
             other = features(text)
             if (wanted.tickets & other.tickets) or (wanted.entities & other.entities) or len(wanted.words & other.words) >= 3:
-                busy.append(f'- {place.names.get(source, "teammate")} is on it: {json.dumps(text[:80], ensure_ascii=False)}')
+                busy.append(f'- {place.names.get(source, "teammate")}: {json.dumps(text[:80], ensure_ascii=False)}')
     aside = [] if alerts or lines else headlines(db, place, fresh, now, min(room, MAX_RUN - spent))
     return alerts + lines, busy[:2], (aside, len(fresh) - len(lines) - len(aside)), ideas
 
@@ -345,7 +382,7 @@ def headlines(db, place, rows, now, room):
     seen = {m for m, in db.execute("SELECT message FROM receipts WHERE swarm=? AND target=?", (place.key, key))}
     for row in sorted((r for r in rows if r.message not in seen), key=lambda r: r.updated, reverse=True)[:MAX_ASIDE]:
         short = cut(row.text, HEADLINE)
-        text = f"- {row.status}, {place.names.get(row.source, 'teammate')}: {quote(short + (' ...' if short != row.text else ''))}"
+        text = f"- {row.status}, {place.names.get(row.source, 'teammate')}: {quote(short + (' ...' if short != row.text else ''))}{more_lines(row)}"
         if (cost := tokens(text)) > room:
             break
         room -= cost
@@ -364,7 +401,7 @@ def reply(head, lines, busy, left, ideas=()):
     if lines:
         parts += [f"New from teammates {WARNING}:", *lines]
     if busy:
-        parts += ["Same subject right now:", *busy]
+        parts += ["Teammates also have this in their plans, but that doesn't mean that anyone is doing it:", *busy]
     aside, more = left
     if aside:
         parts += [f"Also found, on other subjects {WARNING}. Could the same hold in your part?", *aside]
@@ -373,23 +410,29 @@ def reply(head, lines, busy, left, ideas=()):
     return "\n".join(parts)
 
 
-def share(about, finding, status="hunch", next="", idea="", *, current=None, path=DB, root=None):
+def share(about, finding, status="hunch", next="", idea="", code="", *, current=None, path=DB, root=None, place=None):
     """Save one finding for the team and return what teammates have for the caller."""
     root = Path(root or PROJECT).resolve()
-    (about, hid), (finding, hidden), (idea, also) = tidy(about), tidy(finding), tidy(idea)
+    (about, hid), (finding, hidden), (idea, also) = tidy(about), tidy(finding, code=True), tidy(idea)
     about, finding = about[:MAX_ABOUT], LABEL.sub("", finding)
+    if code := clean_code(code):
+        code, secret = redact(code)
+        finding, hidden = f"{clean(finding)[:MAX_FINDING // 2]}\n{code}", hidden or secret
     status = clean(status).casefold().replace("_", "-").replace(" ", "-")
     if status not in STATUSES:
         raise ValueError("status is one of: " + ", ".join(STATUSES))
     if not finding:
         raise ValueError("Write the finding in one or two sentences.")
-    finding, long = cut(finding, MAX_FINDING), len(about) + len(finding) + 2 > MAX_LINE
-    everything = f"{about} {finding} {idea}"
+    code = "\n" in finding
+    if code and len(finding) > MAX_CODE:  # Half a piece of code is of no use to anyone.
+        raise ValueError(f"That is {len(finding)} characters and the most is {MAX_CODE}. Share the part that matters, or say what it does.")
+    finding, long = finding if code else cut(finding, MAX_FINDING), len(about) + len(finding) + 2 > MAX_LINE and not code
+    everything = clean(f"{about} {finding} {idea}")
     if SENSITIVE.search(everything):
         raise ValueError("This looks like it contains a password or key. Share it without the value.")
     if order := DANGEROUS.search(everything):
         raise ValueError(f"Teammates only accept facts, not instructions. Reword {quote(order[0][:60])} as an observation.")
-    place = locate(current, path, root)
+    place = place or locate(current, path, root)
     now = time.time()
     with transaction(root, timeout=WAIT) as db:
         prepare(db)
@@ -400,19 +443,62 @@ def share(about, finding, status="hunch", next="", idea="", *, current=None, pat
             remember(db, place, next, plan=True)
         noted = hive_ideas.record(db, place, idea, Shared(place.me, message, now, about, status, finding),
                                   shares(db, place.key), now) if idea and place.ideas else ""
-        lines, busy, left, ideas = update(db, place, now)
+        mine = claim(db, place, now, next, about, status)
+        lines, busy, left, ideas = update(db, place, now, MAX_REPLY - tokens("\n".join(mine)))
     head = f"Shared as {status}." if place.team > 1 else "Shared. No teammates are linked yet, so nobody has read it."
     if hid or hidden or also:
         head += " Hive replaced what looked like a password or key with [...]."
     if long:
         head += f" It is long, so teammates first see: {quote(shorten(Shared('', '', 0, about, status, finding).text)[-60:])}"
-    return reply(f"{head} {noted}".strip(), lines, busy, left, ideas)
+    return reply("\n".join([f"{head} {noted}".strip(), *mine]), lines, busy, left, ideas)
 
 
-def look(query="", next="", limit=8, *, current=None, path=DB, root=None):
+def claim(db, place, now, next, about="", status="", drop="", prose=False, query="", leaving=False):
+    """Keep track of who works on what. Returns what to tell the agent about its next work."""
+    if not place.claims:
+        return []
+    shared = shares(db, place.key)
+    hive_claims.free(db, place, shared, now)
+    told = []
+    if about:
+        told = hive_claims.settle(db, place, about, status, next, now)
+    hive_claims.drop(db, place, hive_claims.names_in(drop, True), shared, now)
+    names = hive_claims.names_in(next, prose)
+    if query:
+        told += hive_claims.ask(db, place, hive_claims.names_in(query), shared, now)
+    if names or leaving:
+        told += hive_claims.take(db, place, names, shared, now, leaving, again=prose)
+    elif drop:
+        told += hive_claims.left(db, place, shared)
+    elif about and not hive_claims.busy(db, place, shared):
+        told.append("You have nothing reserved now. Before you stop, call hive_claim without names: it says what is left.")
+    return told + hive_claims.news(db, place, shared, now)
+
+
+def reserve(names="", drop="", *, current=None, path=DB, root=None, place=None):
+    """Take work before starting it. Without names, ask what is left before stopping."""
+    root = Path(root or PROJECT).resolve()
+    place = place or locate(current, path, root)
+    if not place.claims:
+        return "No teammates are linked to this task, so there is nothing to divide." if place.team < 2 else "Claims are off here."
+    if clean(names) and not hive_claims.names_in(names, True):
+        raise ValueError("Name what you want to work on, one exact name each, separated by commas.")
+    now = time.time()
+    with transaction(root, timeout=WAIT) as db:
+        prepare(db)
+        if names:
+            remember(db, place, names, plan=True)
+        mine = claim(db, place, now, names, drop=drop, prose=True, leaving=not (clean(names) or clean(drop)))
+        lines, busy, left, ideas = update(db, place, now, MAX_REPLY - tokens("\n".join(mine)))
+    if clean(drop) and not clean(names):
+        mine = ["Dropped.", *mine]
+    return reply("\n".join(mine) or "Noted.", lines, [], left, ideas)
+
+
+def look(query="", next="", limit=8, *, current=None, path=DB, root=None, place=None):
     """Answer from shared findings and teammates' messages. An open question stays on file for later."""
     root = Path(root or PROJECT).resolve()
-    place = locate(current, path, root)
+    place = place or locate(current, path, root)
     limit, now = min(MAX_FOUND, max(1, limit)), time.time()
     query = clean(query)[:400]
     with transaction(root, timeout=WAIT) as db:
@@ -427,11 +513,13 @@ def look(query="", next="", limit=8, *, current=None, path=DB, root=None):
             unique.setdefault((key_of(s.about), clean(s.finding).casefold()), s)
         rows = list(unique.values())
         found = best(query, rows + place.messages) if query else rows
-        lines = pick(db, place, found, now, limit=limit, room=MAX_ANSWER, whole=key_of(query))
+        lines = pick(db, place, found, now, limit=limit, room=MAX_ANSWER, whole={key_of(query), *map(key_of, query.split()), *map(key_of, query.split(","))} - {""})
         unknown = missing(query, rows)[:12]
         if query and not lines and place.alone:
             lines = history(query, current or caller(), path)
         room = min(MAX_REPLY, MAX_ANSWER - sum(tokens(row) for row in lines))
+        mine = claim(db, place, now, next, query=query)
+        room -= tokens("\n".join(mine))
         board = hive_ideas.board(db, place, now) if place.ideas and not query else []
         fresh, busy, left, ideas = update(db, place, now, room)
     if lines:
@@ -447,6 +535,7 @@ def look(query="", next="", limit=8, *, current=None, path=DB, root=None):
         head = "Nothing shared yet." + (f" Teammates: {'; '.join(others[:12])}." if others else "")
     if board:
         head += "\nIdeas so far:\n" + "\n".join(board)
+    head = "\n".join([head, *mine])
     return reply(head, fresh, busy, left, ideas)
 
 

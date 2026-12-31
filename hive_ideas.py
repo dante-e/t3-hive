@@ -132,7 +132,7 @@ def board(db, place, now, limit=12):
             how = "first" if not i else "after the idea" if after else "on its own"
             what = {"dead-end": "fails", "hunch": "maybe"}.get(status, "holds")
             parts.append(f"{what} for {place.names.get(source, 'teammate')} ({how})")
-        rest = [n for k, n in place.names.items() if k not in found and k != place.lead]
+        rest = [n for k, n in place.names.items() if k not in found and k != place.lead and k not in place.gone]
         if rest:
             parts.append("not tested by " + ", ".join(rest[:6]))
         lines.append(f"- #{number} {quoted(text)}: " + "; ".join(parts))

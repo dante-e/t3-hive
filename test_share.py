@@ -86,8 +86,8 @@ class Sharing(Project):
 
     def test_says_who_is_on_the_same_thing(self):
         self.share("ann", "a_1", "on when legs is 1", next="b_7")
-        self.assertIn("ann" if "ann" in self.names() else "is on it", self.look("bob", next="b_7"))
-        self.assertNotIn("is on it", self.look("cat", next="b_8"))
+        self.assertIn("ann" if "ann" in self.names() else "in their plans", self.look("bob", next="b_7"))
+        self.assertNotIn("in their plans", self.look("cat", next="b_8"))
 
     def names(self):
         return self.look("cat", "a_1")

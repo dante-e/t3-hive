@@ -102,7 +102,7 @@ def purge(root, *, all_rows=False):
     if not state_path(root).exists():
         return 0
     with transaction(root) as db:
-        for table in ("shares", "asks", "ideas", "trials"):
+        for table in ("shares", "asks", "ideas", "trials", "claims", "waits", "tries", "members"):
             if db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
                 db.execute(f"DELETE FROM {table} WHERE created < ?",
                            (float("inf") if all_rows else time.time() - RETENTION,))

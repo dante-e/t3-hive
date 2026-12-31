@@ -51,10 +51,10 @@ def switch(root, on):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__, usage=(
-        "%(prog)s ABSOLUTE_PROJECT_FOLDER {on,off,status,share,search,recent,related,serve,auto,adapters} ..."))
+        "%(prog)s ABSOLUTE_PROJECT_FOLDER {on,off,status,share,claim,search,recent,related,serve,host,join,leave,auto,adapters} ..."))
     cli.add_argument("project", type=Path)
-    cli.add_argument("command", choices=("on", "off", "status", "share", "search", "recent", "related",
-                                            "serve", "auto", "adapters"))
+    cli.add_argument("command", choices=("on", "off", "status", "share", "claim", "search", "recent", "related",
+                                            "serve", "host", "join", "leave", "auto", "adapters"))
     cli.add_argument("rest", nargs=argparse.REMAINDER)
     args = cli.parse_args()
     if not args.project.is_absolute() or not args.project.is_dir():
