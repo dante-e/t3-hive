@@ -109,3 +109,19 @@ For Claude children, the scorer reads the child's local Claude Code log for tool
 * Telling agents to check only what they use did not lower the share of unused checks (33% before, 34% after).
 * Delivery on top of a shared list made no clear difference.
 * The agents were told to use Hive in their task. This does not show that agents use it unprompted. There is one team per setup and network, so differences of a few neurons mean nothing.
+
+## Bug hunt: do ideas help?, 30 December 2026
+
+Nine teams of four DeepSeek Flash agents, 64 tries an agent, one team per setup and world. Each agent tests eight tools of its own kind (words, digits, lists or beads). Six bugs are common to all four kinds, so a cause found in one part is worth trying in the others. Scores are bugs found, out of 32 a team.
+
+| Team of four | World 1 | World 2 | World 3 | Total of 96 |
+|---|---|---|---|---|
+| No sharing | 17 | 24 | 16 | 57 |
+| Hive, ideas off | 12 | 27 | 18 | 57 |
+| Hive with ideas | 21 | 29 | 17 | 67 |
+
+Ideas were ahead in total, but this doesn't prove that they help. The same setup scored anywhere from 12 to 27, and in world 3 the ideas team did no better than the others. In that team one agent shared one idea. In the other two, one or two agents wrote them all, and no agent in any team reported back on an idea it had tested. Hive without ideas made no difference here. Findings on other parts showed up only as a count, such as "6 other findings", and were rarely looked up. Since this test, Hive shows them as short headlines, each once. That change has unit tests but hasn't been measured with agents.
+
+Not counted: two teams (elm and owl) whose Hive server crashed at the start because ideas were off, since fixed. Elm's agents then read earlier teams' answers through an old copy of Hive. World 1 and world 2 were repeated for them with the same bugs (yew and hen).
+
+The data and the lab are in the Dissect project, `results/bugs` and `bugs.py`.

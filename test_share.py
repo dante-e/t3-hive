@@ -49,6 +49,16 @@ class Sharing(Project):
         self.share("ann", "a_4", "on when colour is red")
         self.assertIn("colour is red", self.look("bob", "a_4"))
 
+    def test_other_subjects_arrive_as_headlines_once(self):
+        self.share("ann", "digits_4", "fails on 1112, three the same and one other. " + "Checked with more numbers. " * 9)
+        text = self.share("bob", "words_1", "ok so far", next="words_2")
+        self.assertRegex(text, r'Could the same hold in your part\?\n- proven, \w+: "digits_4: fails on 1112')
+        self.assertLess(text.count("Checked"), 3)
+        self.assertNotIn("1112", self.share("bob", "words_2", "ok too"))
+        # It was only a headline, so the whole finding still arrives when the subject comes up.
+        self.assertIn("1112", self.share("bob", "words_3", "ok as well", next="digits_4"))
+        self.assertIn("1112", self.look("cat", "digits_4"))
+
     def test_open_question_is_answered_later(self):
         self.assertIn("Nothing on that yet", self.look("bob", "a_7 a_8"))
         self.share("ann", "a_8", "on when home is cave")

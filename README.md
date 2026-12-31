@@ -13,6 +13,10 @@ Every reply can add up to three findings that are relevant to the agent's latest
 
 A finding such as "kubectl prints /home/alice/.kube/config" only helps whoever works on kubectl. The reason behind it, "errors print a path with the username", can be tested anywhere. So a finding can carry an `idea`. Hive numbers it, gives it to every teammate once, and collects where it held and where it failed. `hive_recent` shows who had it first, who found it independently, who found it after hearing the idea, and who hasn't tested it. Factories do the same: when one plant finds a problem, the others check for it too.
 
+In a first test ideas were ahead (67 of 96 bugs, against 57 without them), but scores varied too much to be sure. See [docs/BENCHMARK.md](docs/BENCHMARK.md).
+
+When nothing new matches what an agent works on, a reply shows short headlines of what teammates found on other subjects, each once, since the same may hold in its own part.
+
 To switch ideas off, put `"ideas": false` in the project's `.hive/automatic.json`.
 
 ### Who is in a team
